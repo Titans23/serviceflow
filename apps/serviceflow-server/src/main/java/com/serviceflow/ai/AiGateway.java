@@ -2,6 +2,7 @@ package com.serviceflow.ai;
 
 import com.serviceflow.agent.Intent;
 import com.serviceflow.model.OrderModels;
+import com.serviceflow.model.PreferenceModels;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
@@ -29,11 +30,23 @@ public interface AiGateway {
         QUERY,
         COMPARE,
         APPEND,
-        REPLACE
+        REPLACE,
+        RECOMMEND,
+        PREFERENCE
     }
 
     record ProductRouting(
-            Intent intent, ProductOperation operation, List<ProductTarget> targets, Integer replacePosition) {
+            Intent intent,
+            ProductOperation operation,
+            List<ProductTarget> targets,
+            Integer replacePosition,
+            List<PreferenceModels.Edit> preferences,
+            PreferenceModels.Recommendation recommendation) {
+        public ProductRouting(
+                Intent intent, ProductOperation operation, List<ProductTarget> targets, Integer replacePosition) {
+            this(intent, operation, targets, replacePosition, List.of(), null);
+        }
+
         public ProductRouting(Intent intent, boolean comparison, List<ProductTarget> targets) {
             this(intent, comparison ? ProductOperation.COMPARE : ProductOperation.QUERY, targets, null);
         }

@@ -40,6 +40,23 @@ test('visitor browses a product and opens consultation', async ({ page }) => {
   await expect(page.locator('.session.active')).toHaveText('商品咨询')
 })
 
+test('opening a product detail records a signed-in browse event', async ({ page }) => {
+  await page.addInitScript(() => {
+    sessionStorage.setItem('serviceflow_token', 'test-customer')
+    sessionStorage.setItem('serviceflow_role', 'CUSTOMER')
+  })
+  let visits = 0
+  await page.route('**/api/me/preferences/views/1', (route) => {
+    expect(route.request().method()).toBe('POST')
+    expect(route.request().headers().authorization).toBe('Bearer test-customer')
+    visits++
+    return route.fulfill({ status: 204 })
+  })
+  await page.goto('/products/1')
+  await expect(page.getByRole('heading', { name: '华为 Pura 80' })).toBeVisible()
+  await expect.poll(() => visits).toBe(1)
+})
+
 test('guest is redirected away from admin routes', async ({ page }) => {
   await page.goto('/admin/knowledge')
   await expect(page).toHaveURL(/\/login\?redirect=/)

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CustomerPreferenceDialog from '../components/CustomerPreferenceDialog.vue'
 import RefundReview from '../components/RefundReview.vue'
 import ReturnProgress from '../components/ReturnProgress.vue'
 import {
@@ -670,6 +671,7 @@ onMounted(() =>
         @click="changeSession(create)"
         >新建会话</el-button
       >
+      <CustomerPreferenceDialog v-if="auth.role === 'CUSTOMER'" :key="auth.identity ?? ''" />
       <el-button
         v-if="sessions.length"
         link

@@ -1,5 +1,6 @@
 package com.serviceflow.service.impl;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.serviceflow.agent.CustomerWorkflow;
@@ -11,6 +12,7 @@ import com.serviceflow.exception.ErrorCode;
 import com.serviceflow.exception.ServiceFlowException;
 import com.serviceflow.infrastructure.redis.ChatMemory;
 import com.serviceflow.model.ChatModels;
+import com.serviceflow.model.PreferenceModels;
 import com.serviceflow.security.CurrentPrincipal;
 import com.serviceflow.service.AiAuditService;
 import com.serviceflow.service.ChatService;
@@ -187,7 +189,8 @@ public final class ChatServiceImpl implements ChatService {
                         answer,
                         state.intent().name(),
                         metadata,
-                        contextUpdate);
+                        contextUpdate,
+                        preferenceEdits(workflowEvents));
             }
             committed = true;
             audit.success(
@@ -272,8 +275,19 @@ public final class ChatServiceImpl implements ChatService {
 
     private void publishWorkflow(SseEmitter emitter, List<RecordedEvent> workflowEvents) {
         for (var event : workflowEvents) {
-            if (!ChatEventCodec.isStateEvent(event.name())) events.send(emitter, event.name(), event.data());
+            if (!ChatEventCodec.isStateEvent(event.name()) && !ChatModels.PREFERENCE_EDITS.equals(event.name())) {
+                events.send(emitter, event.name(), event.data());
+            }
         }
+    }
+
+    private List<PreferenceModels.Edit> preferenceEdits(List<RecordedEvent> workflowEvents) {
+        return workflowEvents.stream()
+                .filter(event -> ChatModels.PREFERENCE_EDITS.equals(event.name()))
+                .findFirst()
+                .map(event ->
+                        objectMapper.convertValue(event.data(), new TypeReference<List<PreferenceModels.Edit>>() {}))
+                .orElse(List.of());
     }
 
     private void replayGuest(SseEmitter emitter, ChatMemory.CompletedResponse completed) {

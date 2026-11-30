@@ -185,6 +185,46 @@ test('restores product and order lists as individual read-only cards', async ({ 
   await expect(page.getByRole('button', { name: '确认取消' })).toHaveCount(0)
 })
 
+test('a customer can correct or delete a stored preference and clear browsing history', async ({
+  page,
+}) => {
+  let screen: string | undefined = 'SMALL'
+  let hasViews = true
+  await page.route('**/api/me/preferences', (route) =>
+    route.fulfill({
+      json: {
+        preferences: screen ? [{ kind: 'SCREEN', value: screen }] : [],
+        interests: hasViews ? [{ brand: 'Apple', category: 'phone', views: 2 }] : [],
+        brands: ['Apple'],
+        categories: ['phone'],
+      },
+    }),
+  )
+  await page.route('**/api/me/preferences/SCREEN', (route) => {
+    screen =
+      route.request().method() === 'DELETE' ? undefined : route.request().postDataJSON().value
+    return route.fulfill({ status: 204 })
+  })
+  await page.route('**/api/me/preferences/views', (route) => {
+    expect(route.request().method()).toBe('DELETE')
+    hasViews = false
+    return route.fulfill({ status: 204 })
+  })
+  await openChat(page)
+  await page.getByRole('button', { name: '偏好记忆' }).click()
+  const dialog = page.getByRole('dialog', { name: '偏好记忆' })
+  await expect(dialog.getByText('Apple 手机 · 2 次')).toBeVisible()
+  await dialog.getByText('小屏', { exact: true }).click()
+  await page.getByRole('option', { name: '大屏' }).click()
+  await dialog.getByRole('button', { name: '保存屏幕偏好' }).click()
+  await expect.poll(() => screen).toBe('LARGE')
+  await dialog.getByRole('button', { name: '删除屏幕偏好' }).click()
+  await expect(dialog.getByRole('button', { name: '删除屏幕偏好' })).toBeDisabled()
+  await expect.poll(() => screen).toBeUndefined()
+  await dialog.getByRole('button', { name: '清除浏览记录' }).click()
+  await expect(dialog.getByText('暂无浏览记录')).toBeVisible()
+})
+
 test('transport errors retain their reasons and a new turn retires the old retry', async ({
   page,
 }) => {

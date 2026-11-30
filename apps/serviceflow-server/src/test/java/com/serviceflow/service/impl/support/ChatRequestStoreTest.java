@@ -20,7 +20,7 @@ class ChatRequestStoreTest {
     @BeforeEach
     void setUp() {
         chats = mock(ChatMapper.class);
-        store = new ChatRequestStore(chats);
+        store = new ChatRequestStore(chats, mock(com.serviceflow.service.CustomerPreferences.class));
     }
 
     @Test

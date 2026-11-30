@@ -79,6 +79,8 @@ public class SecurityConfig {
                         .hasRole("ADMIN")
                         .requestMatchers("/orders/**", "/tickets/**")
                         .hasAnyRole("CUSTOMER", "ADMIN")
+                        .requestMatchers("/me/preferences", "/me/preferences/**")
+                        .hasRole("CUSTOMER")
                         .requestMatchers(HttpMethod.GET, "/products/**")
                         .authenticated()
                         .requestMatchers("/products/**", "/chat/**", "/me")

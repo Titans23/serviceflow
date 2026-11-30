@@ -8,7 +8,7 @@
 
 ## 一次规划与确定性执行
 
-从订单卡进入客服会创建独立会话，页面传入 `pageContext.orderNo`，后端使用前再次查归属。Cloud 模式在 ORDER_QUERY 分支提供 `search_orders`、`read_current_order`、`select_order_candidate`、`ask_order_clarification` 四个原生工具。Spring AI 返回调用请求，Java 校验参数后调用既有 OrderService，直接用结果生成回复与 SSE 卡片。
+从订单卡进入客服会创建独立会话，页面传入 `pageContext.orderNo`，后端使用前再次查归属。Cloud 模式在 ORDER_QUERY 分支提供 `search_orders`、`read_current_order`、`select_order_candidate`、`read_order_candidates` 和 `ask_order_clarification`。Spring AI 返回调用请求，Java 校验参数后调用既有 OrderService，直接用结果生成回复与 SSE 卡片。
 
 订单工具规划默认最多等待 5 秒。模型超时、不可用或返回非法调用时，使用和演示模式一致的本地规则。已知商品类别、明确日期词或明确的订单列表请求可以继续查询，条件不完整时请用户补充。可用 `serviceflow.ai.order-tools-enabled=false` 直接使用本地规则。
 

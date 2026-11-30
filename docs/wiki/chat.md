@@ -21,7 +21,7 @@
 
 重试入口保存在当前聊天页，适用于当前会话的最新一轮。用户可以直接发新一轮，旧气泡保留中断提示。刷新后可以从历史查看已保存的消息。订单取消确认仍使用独立的动作编号和只读核验接口。
 
-确定性业务结果先保存，再发送正文和卡片。流式模型回答在生成完成后保存，然后发送 `done`。升级时先执行 V16 和 V17 迁移。切换应用前让旧版聊天流结束，确保请求按执行标识提交，且会话能记录当前业务事件的引用。
+确定性业务结果先保存，再发送正文和卡片。流式模型回答在生成完成后保存，然后发送 `done`。升级时先完成 Flyway 迁移至 V19。切换应用前让旧版聊天流结束，确保请求按执行标识提交，且会话能记录当前业务事件的引用。
 
 ## 会话事件
 
@@ -47,6 +47,12 @@
 
 订单工具支持按候选位置查询多笔订单，以及按本轮商品或当前清单的已确认商品筛本人订单。上个自然月按北京时间计算。多订单详情只读状态和物流等数据，取消仍逐笔确认。
 
+## 跨会话偏好
+
+登录客户可以在聊天中明确要求记住自己的品牌、品类或屏幕偏好。例如「以后优先推荐小屏手机」。偏好和来源消息编号随本轮回复一起提交。同一请求重放时只读取原回复。聊天页的「偏好记忆」可以查看、纠正和删除账号偏好，也可以清除浏览记录。
+
+登录客户打开商品详情会记录一次浏览。同一商品在北京时间同一天只计一次，推荐读取近 30 天的品牌和品类浏览记录。推荐优先满足本轮要求，其次按已保存偏好排序，浏览记录用作补充。给他人选购使用本轮条件。购买、物流和退款事实按需从业务表查询。
+
 ## 源码阅读入口
 
 - [ChatController](../../apps/serviceflow-server/src/main/java/com/serviceflow/controller/ChatController.java)
@@ -54,6 +60,7 @@
 - [ChatRequestStore](../../apps/serviceflow-server/src/main/java/com/serviceflow/service/impl/support/ChatRequestStore.java)
 - [ChatEventCodec](../../apps/serviceflow-server/src/main/java/com/serviceflow/service/impl/support/ChatEventCodec.java)
 - [ConversationMemory](../../apps/serviceflow-server/src/main/java/com/serviceflow/service/impl/support/ConversationMemory.java)
+- [CustomerPreferences](../../apps/serviceflow-server/src/main/java/com/serviceflow/service/CustomerPreferences.java)
 - [CustomerWorkflow](../../apps/serviceflow-server/src/main/java/com/serviceflow/agent/CustomerWorkflow.java)
 - [ProductComparisonConversation](../../apps/serviceflow-server/src/main/java/com/serviceflow/agent/ProductComparisonConversation.java)
 - [SseEventWriter](../../apps/serviceflow-server/src/main/java/com/serviceflow/web/sse/SseEventWriter.java)

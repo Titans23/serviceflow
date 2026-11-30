@@ -397,6 +397,145 @@ class ServiceFlowIntegrationIT {
     }
 
     @Test
+    void accountPreferencesSurviveNewSessionsAndOldRequestReplayCannotUndoAnEdit(
+            @Autowired com.serviceflow.security.JwtService jwt, @Autowired ObjectMapper mapper) throws Exception {
+        var owner = chatPrincipal(false);
+        var other = chatPrincipal(false);
+        var headers = preferenceHeaders(jwt, owner);
+        var otherHeaders = preferenceHeaders(jwt, other);
+        String firstBrand = "Preference-A-" + UUID.randomUUID().toString().substring(0, 8);
+        String secondBrand = "Preference-B-" + UUID.randomUUID().toString().substring(0, 8);
+        for (var brand : List.of(firstBrand, secondBrand)) {
+            jdbc.update(
+                    """
+                    INSERT INTO product(sku,name,brand,model,category,specs,list_price,sale_status)
+                    VALUES(?,?,?,?,'phone','{"screen_size":"6.1英寸"}',1999,'ON_SALE')
+                    """,
+                    brand,
+                    brand,
+                    brand,
+                    brand);
+        }
+        try {
+            long first = jdbc.queryForObject("SELECT id FROM product WHERE sku=?", Long.class, firstBrand);
+            long second = jdbc.queryForObject("SELECT id FROM product WHERE sku=?", Long.class, secondBrand);
+            var session = http.postForObject("/chat/sessions", new HttpEntity<>(headers), ChatModels.Session.class);
+            var path = "/chat/sessions/" + session.publicId() + "/messages";
+            var remember = new ChatModels.MessageRequest(
+                    "记住我的品牌偏好是 " + firstBrand, UUID.randomUUID().toString(), null);
+            String original = http.postForObject(path + "/stream", new HttpEntity<>(remember, headers), String.class);
+            assertThat(original).contains("已记住偏好", firstBrand).doesNotContain("event:preference_edits");
+            var history = http.exchange(path, GET, new HttpEntity<>(headers), ChatModels.Message[].class)
+                    .getBody();
+            var stored = preferenceSettings(headers).path("preferences").get(0);
+            assertThat(stored.path("value").asText()).isEqualTo(firstBrand);
+            assertThat(stored.path("sourceEventId").asText()).isEqualTo(history[0].publicId() + ":0");
+            assertThat(preferenceSettings(otherHeaders).path("preferences").isEmpty())
+                    .isTrue();
+
+            var next = http.postForObject("/chat/sessions", new HttpEntity<>(headers), ChatModels.Session.class);
+            String nextPath = "/chat/sessions/" + next.publicId() + "/messages/stream";
+            var recommend =
+                    new ChatModels.MessageRequest("推荐手机", UUID.randomUUID().toString(), null);
+            assertThat(firstRecommendedProduct(
+                            mapper, http.postForObject(nextPath, new HttpEntity<>(recommend, headers), String.class)))
+                    .isEqualTo(first);
+
+            var update = new HttpEntity<>(java.util.Map.of("value", secondBrand), headers);
+            assertThat(http.exchange(
+                                    "/me/preferences/BRAND",
+                                    org.springframework.http.HttpMethod.PUT,
+                                    update,
+                                    Void.class)
+                            .getStatusCode()
+                            .value())
+                    .isEqualTo(204);
+            String replay = http.postForObject(path + "/stream", new HttpEntity<>(remember, headers), String.class);
+            assertThat(donePayload(mapper, replay).path("messageId"))
+                    .isEqualTo(donePayload(mapper, original).path("messageId"));
+            assertThat(preferenceSettings(headers)
+                            .path("preferences")
+                            .get(0)
+                            .path("value")
+                            .asText())
+                    .isEqualTo(secondBrand);
+            var rerecommend =
+                    new ChatModels.MessageRequest("推荐手机", UUID.randomUUID().toString(), null);
+            assertThat(firstRecommendedProduct(
+                            mapper, http.postForObject(nextPath, new HttpEntity<>(rerecommend, headers), String.class)))
+                    .isEqualTo(second);
+            assertThat(http.exchange(
+                                    "/me/preferences/BRAND",
+                                    org.springframework.http.HttpMethod.DELETE,
+                                    new HttpEntity<>(headers),
+                                    Void.class)
+                            .getStatusCode()
+                            .value())
+                    .isEqualTo(204);
+            assertThat(preferenceSettings(headers).path("preferences").isEmpty())
+                    .isTrue();
+
+            for (int repeat = 0; repeat < 2; repeat++) {
+                assertThat(http.postForEntity("/me/preferences/views/" + second, new HttpEntity<>(headers), Void.class)
+                                .getStatusCode()
+                                .value())
+                        .isEqualTo(204);
+            }
+            var interest = preferenceSettings(headers).path("interests").get(0);
+            assertThat(interest.path("brand").asText()).isEqualTo(secondBrand);
+            assertThat(interest.path("views").asInt()).isOne();
+            var fromVisits =
+                    new ChatModels.MessageRequest("推荐手机", UUID.randomUUID().toString(), null);
+            assertThat(firstRecommendedProduct(
+                            mapper, http.postForObject(nextPath, new HttpEntity<>(fromVisits, headers), String.class)))
+                    .isEqualTo(second);
+            assertThat(preferenceSettings(otherHeaders).path("interests").isEmpty())
+                    .isTrue();
+            assertThat(http.exchange(
+                                    "/me/preferences/views",
+                                    org.springframework.http.HttpMethod.DELETE,
+                                    new HttpEntity<>(headers),
+                                    Void.class)
+                            .getStatusCode()
+                            .value())
+                    .isEqualTo(204);
+            assertThat(preferenceSettings(headers).path("interests").isEmpty()).isTrue();
+
+            var guest = http.postForObject("/auth/guest", null, TokenResponse.class);
+            var guestHeaders = new HttpHeaders();
+            guestHeaders.setBearerAuth(guest.accessToken());
+            assertThat(http.exchange("/me/preferences", GET, new HttpEntity<>(guestHeaders), String.class)
+                            .getStatusCode()
+                            .value())
+                    .isEqualTo(403);
+        } finally {
+            jdbc.update("DELETE FROM product WHERE sku IN (?,?)", firstBrand, secondBrand);
+        }
+    }
+
+    private HttpHeaders preferenceHeaders(com.serviceflow.security.JwtService jwt, CurrentPrincipal owner) {
+        var headers = new HttpHeaders();
+        headers.setBearerAuth(jwt.issueUser(new com.serviceflow.model.AuthModels.User(
+                        owner.requireCustomerId(), owner.subject(), "", "CUSTOMER", owner.customerId(), true))
+                .accessToken());
+        return headers;
+    }
+
+    private JsonNode preferenceSettings(HttpHeaders headers) {
+        var response = http.exchange("/me/preferences", GET, new HttpEntity<>(headers), JsonNode.class);
+        assertThat(response.getStatusCode()).isEqualTo(OK);
+        return response.getBody();
+    }
+
+    private long firstRecommendedProduct(ObjectMapper mapper, String stream) throws Exception {
+        for (var event : donePayload(mapper, stream).path("events")) {
+            if ("products".equals(event.path("name").asText()))
+                return event.path("data").get(0).path("id").asLong();
+        }
+        throw new AssertionError("Expected recommendation results");
+    }
+
+    @Test
     void lastCalendarMonthAndProductFiltersOnlyReadMatchingOwnedOrders(
             @Autowired com.serviceflow.security.JwtService jwt) {
         var owner = chatPrincipal(false);
@@ -1443,6 +1582,7 @@ class ServiceFlowIntegrationIT {
                 orders,
                 org.mockito.Mockito.mock(com.serviceflow.service.ActionDecisionService.class),
                 org.mockito.Mockito.mock(com.serviceflow.service.TicketService.class),
+                org.mockito.Mockito.mock(com.serviceflow.service.CustomerPreferences.class),
                 org.mockito.Mockito.mock(com.serviceflow.rag.RagService.class),
                 json,
                 redisProperties,

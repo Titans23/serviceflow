@@ -4,6 +4,8 @@ import com.serviceflow.exception.ErrorCode;
 import com.serviceflow.exception.ServiceFlowException;
 import com.serviceflow.mapper.ChatMapper;
 import com.serviceflow.model.ChatModels;
+import com.serviceflow.model.PreferenceModels;
+import com.serviceflow.service.CustomerPreferences;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -19,9 +21,11 @@ public class ChatRequestStore {
     private static final Duration STALE_AFTER = Duration.ofMinutes(2);
 
     private final ChatMapper chats;
+    private final CustomerPreferences preferences;
 
-    public ChatRequestStore(ChatMapper chats) {
+    public ChatRequestStore(ChatMapper chats, CustomerPreferences preferences) {
         this.chats = chats;
+        this.preferences = preferences;
     }
 
     /**
@@ -87,6 +91,20 @@ public class ChatRequestStore {
             String intent,
             String metadata,
             ChatModels.ContextUpdate context) {
+        complete(sessionId, clientRequestId, executionId, messageId, answer, intent, metadata, context, List.of());
+    }
+
+    @Transactional
+    public void complete(
+            long sessionId,
+            String clientRequestId,
+            String executionId,
+            String messageId,
+            String answer,
+            String intent,
+            String metadata,
+            ChatModels.ContextUpdate context,
+            List<PreferenceModels.Edit> edits) {
         // 先锁定并校验执行权，写入消息失败时请求状态随事务回滚。
         if (chats.completeRequest(sessionId, clientRequestId, executionId, messageId) != 1) throw inProgress();
         if (context != null) {
@@ -95,6 +113,7 @@ public class ChatRequestStore {
             if (context.next() != null) chats.updateEventContext(sessionId, context.next());
         }
         chats.insertMessage(messageId, sessionId, clientRequestId, "ASSISTANT", answer, intent, metadata);
+        if (!edits.isEmpty()) preferences.saveFromChat(sessionId, clientRequestId, edits);
     }
 
     public String eventContext(long sessionId) {

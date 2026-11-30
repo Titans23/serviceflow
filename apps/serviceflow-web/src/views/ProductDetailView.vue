@@ -1,15 +1,30 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../api/client'
 import { useAuthStore } from '../stores/auth'
 const route = useRoute(),
   auth = useAuthStore(),
   product = ref<any>()
-onMounted(async () => {
-  await auth.ensureGuest()
-  product.value = await api(`/products/${route.params.id}`)
-})
+watch(
+  () => route.params.id,
+  async (id, _, onCleanup) => {
+    let active = true
+    onCleanup(() => {
+      active = false
+    })
+    await auth.ensureGuest()
+    const account = auth.identity
+    const loaded = await api<any>('/products/' + encodeURIComponent(String(id)))
+    if (!active) return
+    product.value = loaded
+    if (auth.role === 'CUSTOMER' && auth.identity === account) {
+      // 只在客户打开详情时记录。记录失败不影响查看商品。
+      void api('/me/preferences/views/' + loaded.id, { method: 'POST' }).catch(() => {})
+    }
+  },
+  { immediate: true },
+)
 </script>
 <template>
   <div class="page" v-if="product">

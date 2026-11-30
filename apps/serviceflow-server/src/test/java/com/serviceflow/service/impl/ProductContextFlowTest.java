@@ -92,7 +92,16 @@ class ProductContextFlowTest {
                     return null;
                 })
                 .when(requests)
-                .complete(eq(1L), anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), any());
+                .complete(
+                        eq(1L),
+                        anyString(),
+                        anyString(),
+                        anyString(),
+                        anyString(),
+                        anyString(),
+                        anyString(),
+                        any(),
+                        anyList());
         when(sessions.requireCustomerSession(any(), anyString())).thenReturn(1L);
         when(requests.begin(anyLong(), anyString(), anyString(), anyString()))
                 .thenReturn(new ChatRequestStore.BeginResult("execution-1", true, null));
@@ -267,7 +276,8 @@ class ProductContextFlowTest {
                         anyString(),
                         anyString(),
                         anyString(),
-                        any());
+                        any(),
+                        anyList());
         var disconnected = new SseEmitter();
         doAnswer(call -> {
                     assertThat(saved.get()).isNotNull();
@@ -349,7 +359,8 @@ class ProductContextFlowTest {
                         eq("完整回复"),
                         eq("CHAT"),
                         anyString(),
-                        any());
+                        any(),
+                        eq(List.of()));
         verifyNoInteractions(memory);
         verify(events).send(retry, "token", "完整回复");
         verify(events).send(eq(retry), eq("done"), any());

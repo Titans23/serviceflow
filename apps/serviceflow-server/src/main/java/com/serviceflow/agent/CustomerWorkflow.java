@@ -11,13 +11,16 @@ import com.serviceflow.ai.AiGateway;
 import com.serviceflow.ai.AiGateway.ProductReference;
 import com.serviceflow.ai.AiGateway.ProductRouting;
 import com.serviceflow.ai.AiGateway.ProductTarget;
+import com.serviceflow.ai.PreferenceLanguage;
 import com.serviceflow.model.ChatActionModels;
 import com.serviceflow.model.ChatModels;
+import com.serviceflow.model.PreferenceModels;
 import com.serviceflow.model.ProductModels;
 import com.serviceflow.model.TicketModels;
 import com.serviceflow.rag.RagService;
 import com.serviceflow.security.CurrentPrincipal;
 import com.serviceflow.service.ActionDecisionService;
+import com.serviceflow.service.CustomerPreferences;
 import com.serviceflow.service.OrderService;
 import com.serviceflow.service.ProductService;
 import com.serviceflow.service.TicketService;
@@ -73,6 +76,7 @@ public final class CustomerWorkflow {
     private final OrderConversation orderConversation;
     private final ActionDecisionService actions;
     private final TicketService tickets;
+    private final CustomerPreferences preferences;
     private final RagService rag;
     private final boolean comparisonSemanticFallbackEnabled;
     private final ObjectMapper objectMapper;
@@ -86,6 +90,7 @@ public final class CustomerWorkflow {
             OrderService orders,
             ActionDecisionService actions,
             TicketService tickets,
+            CustomerPreferences preferences,
             RagService rag,
             ObjectMapper objectMapper,
             RedisProperties redisProperties,
@@ -99,6 +104,7 @@ public final class CustomerWorkflow {
         this.orderConversation = new OrderConversation(ai, orders, actions, productReferences);
         this.actions = actions;
         this.tickets = tickets;
+        this.preferences = preferences;
         this.rag = rag;
         this.comparisonSemanticFallbackEnabled =
                 comparisonSemanticFallbackEnabled && productReferences.semanticEnabled();
@@ -297,9 +303,10 @@ public final class CustomerWorkflow {
             }
         }
         var planned = classifyIntent(
-                ai,
-                state.query(),
-                classificationContext.append(runtime.promptContext()).toString());
+                        ai,
+                        state.query(),
+                        classificationContext.append(runtime.promptContext()).toString())
+                .or(() -> PreferenceLanguage.fallback(state.query()));
         if (planned.isPresent()) {
             runtime.productRouting(planned.get());
             return planned.get().intent();
@@ -406,6 +413,12 @@ public final class CustomerWorkflow {
         List<ProductTarget> targets = routing == null ? List.of() : routing.targets();
         if (routing != null) {
             switch (routing.operation()) {
+                case PREFERENCE -> {
+                    return rememberPreferences(state, routing.preferences(), events);
+                }
+                case RECOMMEND -> {
+                    return recommend(state, routing.recommendation(), events);
+                }
                 case APPEND, REPLACE -> {
                     return comparison.amend(state, routing, events);
                 }
@@ -499,6 +512,48 @@ public final class CustomerWorkflow {
                 // groundingContext 是交给大模型的可信依据，不是预先生成的最终答案。
                 writeJson(com.serviceflow.ai.GroundedAnswerComposer.context(customerFacts, docs.evidence())),
                 ids.stream().toList());
+    }
+
+    private Result rememberPreferences(
+            ServiceFlowState state, List<PreferenceModels.Edit> requested, BiConsumer<String, Object> events) {
+        if (!"CUSTOMER".equals(state.principal().role())) {
+            return new Result("登录客户账号后，可以在不同会话中使用你的商品偏好。", List.of());
+        }
+        if (requested.isEmpty()) return new Result("请告诉我需要记住的品牌、品类或屏幕偏好。", List.of());
+        try {
+            var edits = requested.stream().map(preferences::normalize).toList();
+            events.accept(ChatModels.PREFERENCE_EDITS, edits);
+            boolean delete = edits.getFirst().value() == null;
+            String items = edits.stream()
+                    .map(edit -> {
+                        String label =
+                                switch (edit.kind()) {
+                                    case BRAND -> "品牌";
+                                    case CATEGORY -> "品类";
+                                    case SCREEN -> "屏幕";
+                                };
+                        if (edit.value() == null) return label;
+                        String value = edit.kind() == PreferenceModels.Kind.SCREEN
+                                ? ("SMALL".equals(edit.value()) ? "小屏" : "大屏")
+                                : edit.value();
+                        return label + " " + value;
+                    })
+                    .collect(java.util.stream.Collectors.joining("、"));
+            return new Result((delete ? "已删除偏好 " : "已记住偏好 ") + items + "。", List.of());
+        } catch (org.springframework.web.server.ResponseStatusException invalid) {
+            return new Result("该偏好值不在可选范围内。你可以在「偏好记忆」中选择目录里的品牌、品类或屏幕偏好。", List.of());
+        }
+    }
+
+    private Result recommend(
+            ServiceFlowState state, PreferenceModels.Recommendation criteria, BiConsumer<String, Object> events) {
+        var result = preferences.recommend(state.principal(), criteria);
+        if (result.isEmpty()) return new Result("当前目录中没有符合本轮要求的在售商品。", List.of());
+        events.accept("products", result);
+        return new Result(
+                "按本轮要求给你列出这些商品。",
+                List.of(),
+                result.stream().map(ProductModels.ProductView::id).toList());
     }
 
     static boolean isProductComparison(String query, List<ProductModels.ProductView> candidates) {

@@ -11,6 +11,7 @@ public final class ChatModels {
     public static final String PRODUCT_STATE = "product_state";
     public static final String ORDER_STATE = "order_state";
     public static final String COMPARISON_STATE = "comparison_state";
+    public static final String PREFERENCE_EDITS = "preference_edits";
 
     private ChatModels() {}
 

@@ -244,6 +244,23 @@ class CloudAiGatewayTest {
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
+    @Test
+    void onlyAnExplicitOwnPreferenceCanBecomeALongTermEdit() {
+        streamReturns(
+                """
+                {"intent":"PRODUCT_QUERY","operation":"PREFERENCE","targets":[],
+                 "preferenceEvidence":"以后优先推荐小屏手机",
+                 "preferences":[{"kind":"SCREEN","value":"SMALL"}]}
+                """);
+        assertThat(gateway.classifyProductReference("以后优先推荐小屏手机", "")
+                        .orElseThrow()
+                        .preferences())
+                .containsExactly(new com.serviceflow.model.PreferenceModels.Edit(
+                        com.serviceflow.model.PreferenceModels.Kind.SCREEN, "SMALL"));
+        assertThat(gateway.classifyProductReference("给爸爸选手机，以后优先推荐小屏手机", "")).isEmpty();
+        assertThat(gateway.classifyProductReference("这次就看看小屏手机", "")).isEmpty();
+    }
+
     private void toolsReturn(AssistantMessage.ToolCall... tools) {
         when(chatModel.call(org.mockito.ArgumentMatchers.any(Prompt.class)))
                 .thenReturn(new ChatResponse(List.of(new Generation(AssistantMessage.builder()
