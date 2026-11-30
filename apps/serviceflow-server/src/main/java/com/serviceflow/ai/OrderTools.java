@@ -18,6 +18,8 @@ import org.springframework.ai.openai.api.OpenAiApi.FunctionTool;
 final class OrderTools {
     private static final Set<String> SEARCH_FIELDS =
             Set.of("keyword", "status", "fromDate", "toDate", "period", "productMentions", "useCurrentProducts");
+
+    // 随订单规划请求发给模型的工具列表，描述每种查单方式和它能接收的参数。
     static final List<FunctionTool> DEFINITIONS = List.of(
             tool(
                     "search_orders",
@@ -78,7 +80,7 @@ final class OrderTools {
             LocalDate today,
             boolean hasProductCollection)
             throws JsonProcessingException {
-        // 工具定义约束模型返回的格式。这里校验实际参数，再把合法调用转换成业务命令。
+        // 模型按工具定义生成参数。Java 再检查字段、类型和候选范围，转换成业务命令。
         JsonNode arguments = mapper.reader()
                 .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
                 .with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
@@ -127,6 +129,7 @@ final class OrderTools {
         while (names.hasNext()) {
             if (!SEARCH_FIELDS.contains(names.next())) throw invalid();
         }
+        // 本轮的商品关键词和后面逐个解析的商品名称，都要能在用户原话里找到。
         String keyword = text(arguments, "keyword");
         String status = text(arguments, "status");
         if ((keyword != null && (keyword.length() > 80 || !message.contains(keyword)))
@@ -137,6 +140,7 @@ final class OrderTools {
         var filters = new OrderModels.Search(keyword, status, from, to);
         String period = text(arguments, "period");
         if (period != null) {
+            // 模型只传「上个月」的标记，Java 用传入的北京时间日期计算整月范围。
             if (!"PREVIOUS_MONTH".equals(period) || from != null || to != null) throw invalid();
             filters = filters.duringPreviousMonth(today);
         }

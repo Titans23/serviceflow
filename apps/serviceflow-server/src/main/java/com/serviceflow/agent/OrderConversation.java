@@ -82,6 +82,7 @@ final class OrderConversation {
             events.accept(ChatModels.ORDER_STATE, pending);
         }
         if (state.orderSelection() != null) {
+            // 卡片的 queryId 必须匹配当前候选组，订单号也必须在该组中。
             var selection = state.orderSelection();
             if (pending == null
                     || !pending.queryId().equals(selection.queryId())
@@ -96,6 +97,7 @@ final class OrderConversation {
                 .distinct()
                 .limit(11)
                 .toList();
+        // 用户是否明确要求取消由本轮原话决定。工具命令负责定位要查的订单。
         boolean cancel = wantsCancellation(state.query());
         if (explicit.size() > 1) {
             return cancel ? answer("请逐笔选择需要取消的订单。") : showMany(state, explicit, events);
@@ -117,12 +119,13 @@ final class OrderConversation {
         if (OrderSearchRules.ambiguousStatus(state.query())) {
             return answer("未发货涉及待付款、已付款和处理中，请明确要查询的状态。");
         }
-        // Page context is untrusted input. Check ownership before treating it as usable context.
+        // 页面传来的订单号先按登录客户校验归属，再作为「当前订单」提示给模型。
         if (current != null) orders.get(current, state.principal().requireCustomerId());
         LocalDate today = LocalDate.now(ZoneId.of("Asia/Shanghai"));
         var selectedProducts = confirmedProducts(state);
         OrderCommand command = null;
         try {
+            // 明确的订单号和序号在上面已处理。这里用近期对话和候选帮助模型理解剩下的自然语言。
             command = ai.requestOrderTool(
                             state.query(),
                             today,
@@ -135,7 +138,8 @@ final class OrderConversation {
             if (Thread.currentThread().isInterrupted()) throw failure;
             log.debug("Order tool planning degraded ({})", failure.getClass().getSimpleName());
         }
-        // 对于空筛选，只有用户明确要求看列表时才查询本人订单。其他情况交给本地规则或追问。
+        // 工具关闭、调用失败或计划不可用时，先尝试本地规则。
+        // 只有用户明确要求看订单列表，才接受没有筛选条件的搜索计划。
         if (command == null
                 || (command instanceof OrderCommand.Search search
                         && search.filters().equals(new OrderModels.Search(null, null, null, null))
@@ -151,7 +155,7 @@ final class OrderConversation {
         return switch (command) {
             case OrderCommand.Search search -> searchProducts(state, search, selectedProducts, cancel, events);
             case OrderCommand.ReadCurrent ignored -> {
-                // 对可能进入取消确认的请求保留明确筛选条件，避免误操作原订单。
+                // 取消请求有本地规则能识别的新条件时，按新条件搜索，避免沿用上一笔订单。
                 var explicitFilters = cancel ? OrderSearchRules.search(state.query(), today) : null;
                 if (explicitFilters != null) yield search(state, explicitFilters, true, Set.of(), events);
                 if (!batch.isEmpty()) {
@@ -229,6 +233,7 @@ final class OrderConversation {
             boolean cancellation,
             Set<String> matchingSkus,
             BiConsumer<String, Object> events) {
+        // 筛选条件可以来自模型。订单归属始终由当前登录的客户身份限定。
         OrderModels.Page found = orders.search(state.principal().requireCustomerId(), filters, null, 10);
         var matchingNames = found.items().stream()
                 .flatMap(order -> order.items().stream())

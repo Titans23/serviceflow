@@ -143,7 +143,7 @@ public class CloudAiGateway implements AiGateway {
                     hasProductCollection,
                     "candidates",
                     summaries));
-            // Spring AI 只返回调用请求。后续的身份校验、查询和回应由订单会话处理。
+            // 把工具名和参数结构发给模型选择。关闭自动执行，由订单会话用登录身份处理调用。
             var options = OpenAiChatOptions.builder()
                     .tools(OrderTools.DEFINITIONS)
                     .internalToolExecutionEnabled(false)
@@ -152,6 +152,7 @@ public class CloudAiGateway implements AiGateway {
                     new Prompt(List.of(new SystemMessage(ORDER_TOOL_INSTRUCTIONS), new UserMessage(input)), options);
             return Optional.of(calls.execute("order_tool", orderToolTimeout, () -> {
                 var response = chatModel.call(prompt);
+                // 本轮只接收一个工具调用。纯文本、空响应或多个调用都交给订单会话降级处理。
                 if (response == null
                         || response.getResults().size() != 1
                         || response.getResult().getOutput().getToolCalls().size() != 1) {
