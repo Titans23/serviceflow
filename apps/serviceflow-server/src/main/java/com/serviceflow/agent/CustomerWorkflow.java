@@ -4,13 +4,13 @@ import static org.bsc.langgraph4j.StateGraph.END;
 import static org.bsc.langgraph4j.StateGraph.START;
 import static org.bsc.langgraph4j.action.AsyncEdgeAction.edge_async;
 import static org.bsc.langgraph4j.action.AsyncNodeAction.node_async;
+import static org.bsc.langgraph4j.action.AsyncNodeActionWithConfig.node_async;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.serviceflow.ai.AiGateway;
 import com.serviceflow.ai.AiGateway.ProductReference;
 import com.serviceflow.ai.AiGateway.ProductRouting;
 import com.serviceflow.ai.AiGateway.ProductTarget;
-import com.serviceflow.infrastructure.redis.ChatMemory;
 import com.serviceflow.model.ChatActionModels;
 import com.serviceflow.model.ChatModels;
 import com.serviceflow.model.ProductModels;
@@ -55,6 +55,7 @@ public final class CustomerWorkflow {
     private static final Pattern PAGE_PRODUCT_REFERENCE = Pattern.compile(
             "这款|这个|该机|这台|它|充电|电池|续航|防水|防尘|屏幕|拍照|相机|摄像|存储|内存|重量|尺寸|适配|兼容|支持|功能|使用|配对|连接|重置|恢复出厂|重启|按键|手势|触控|音量");
     private static final String GRAPH_ID = "serviceflow-customer";
+    private static final String CONVERSATION_CONTEXT = "conversationContext";
     private static final Logger log = LoggerFactory.getLogger(CustomerWorkflow.class);
     private static final Pattern ORDER_NO = Pattern.compile("SF\\d{12,}", Pattern.CASE_INSENSITIVE);
     private static final Pattern MODEL = Pattern.compile(
@@ -70,7 +71,6 @@ public final class CustomerWorkflow {
     private final ActionDecisionService actions;
     private final TicketService tickets;
     private final RagService rag;
-    private final ChatMemory memory;
     private final boolean comparisonSemanticFallbackEnabled;
     private final ObjectMapper objectMapper;
     private final StringRedisTemplate redis;
@@ -84,7 +84,6 @@ public final class CustomerWorkflow {
             ActionDecisionService actions,
             TicketService tickets,
             RagService rag,
-            ChatMemory memory,
             ObjectMapper objectMapper,
             RedisProperties redisProperties,
             StringRedisTemplate redis,
@@ -93,12 +92,11 @@ public final class CustomerWorkflow {
         this.ai = ai;
         this.products = products;
         this.productReferences = productReferences;
-        this.comparison = new ProductComparisonConversation(products, productReferences, memory);
-        this.orderConversation = new OrderConversation(ai, orders, memory, actions);
+        this.comparison = new ProductComparisonConversation(products, productReferences);
+        this.orderConversation = new OrderConversation(ai, orders, actions);
         this.actions = actions;
         this.tickets = tickets;
         this.rag = rag;
-        this.memory = memory;
         this.comparisonSemanticFallbackEnabled =
                 comparisonSemanticFallbackEnabled && productReferences.semanticEnabled();
         this.objectMapper = objectMapper;
@@ -117,10 +115,10 @@ public final class CustomerWorkflow {
             this.graph = new StateGraph<>(WorkflowGraphState.SCHEMA, WorkflowGraphState::new)
                     // 所有请求先经过 router：识别意图并把结果写入图状态的 intent 字段。
                     .addNode("router", node_async(this::route))
-                    .addNode("product", node_async(s -> branch(s, this::product)))
-                    .addNode("knowledge", node_async(s -> branch(s, this::knowledge)))
-                    .addNode("order", node_async(s -> branch(s, this::order)))
-                    .addNode("complaint", node_async(s -> branch(s, this::complaint)))
+                    .addNode("product", node_async((s, config) -> branch(s, config, this::product)))
+                    .addNode("knowledge", node_async((s, config) -> branch(s, config, this::knowledge)))
+                    .addNode("order", node_async((s, config) -> branch(s, config, this::order)))
+                    .addNode("complaint", node_async((s, config) -> branch(s, config, this::complaint)))
                     .addNode(
                             "chat",
                             node_async(s ->
@@ -182,6 +180,8 @@ public final class CustomerWorkflow {
                                 input,
                                 RunnableConfig.builder()
                                         .threadId(state.sessionId())
+                                        // 从会话事件读取的状态只供本轮使用，避免再写入图检查点。
+                                        .putMetadata(CONVERSATION_CONTEXT, state.conversation())
                                         .build())
                         .orElseThrow();
             } finally {
@@ -229,15 +229,15 @@ public final class CustomerWorkflow {
         }
     }
 
-    private Map<String, Object> branch(WorkflowGraphState graphState, Branch branch) {
+    private Map<String, Object> branch(WorkflowGraphState graphState, RunnableConfig config, Branch branch) {
         List<Event> events = new ArrayList<>();
-        ServiceFlowState runtime = graphState.runtime(objectMapper);
+        ServiceFlowState runtime = graphState.runtime(objectMapper, config);
         Result result = branch.apply(runtime, (name, value) -> events.add(new Event(name, writeJson(value))));
         return result(result, events, runtime.clearProductContext());
     }
 
-    private Map<String, Object> route(WorkflowGraphState state) {
-        ServiceFlowState runtime = state.runtime(objectMapper);
+    private Map<String, Object> route(WorkflowGraphState state, RunnableConfig config) {
+        ServiceFlowState runtime = state.runtime(objectMapper, config);
         Intent intent = routeIntent(state, runtime);
         return Map.of(
                 "intent",
@@ -252,11 +252,10 @@ public final class CustomerWorkflow {
     private Intent routeIntent(WorkflowGraphState state, ServiceFlowState runtime) {
         if (runtime.comparisonSelection() != null) return Intent.PRODUCT_QUERY;
         if (runtime.orderSelection() != null || OrderConversation.isSelection(state.query())) return Intent.ORDER_QUERY;
-        boolean pendingOrders = !runtime.principal().guest()
-                && memory.orderCandidates(runtime.principal().subject(), runtime.sessionId()) != null;
+        boolean pendingOrders =
+                !runtime.principal().guest() && runtime.conversation().orders() != null;
         boolean currentOrder = runtime.activeOrderNo() != null
-                || (!runtime.principal().guest()
-                        && memory.activeOrder(runtime.principal().subject(), runtime.sessionId()) != null);
+                || (!runtime.principal().guest() && runtime.conversation().orderNo() != null);
         if (OrderConversation.isExactLookup(state.query())
                 || (!pendingOrders && currentOrder && OrderConversation.isCurrentLookup(state.query())))
             return Intent.ORDER_QUERY;
@@ -690,7 +689,7 @@ public final class CustomerWorkflow {
             return value("eventPayloads").map(v -> (List<String>) v).orElse(List.of());
         }
 
-        ServiceFlowState runtime(ObjectMapper mapper) {
+        ServiceFlowState runtime(ObjectMapper mapper, RunnableConfig config) {
             Number customerId = value("customerId").map(Number.class::cast).orElse(0L);
             Number productId = value("pageProductId").map(Number.class::cast).orElse(0L);
             String requestId = value("clientRequestId", "");
@@ -706,6 +705,8 @@ public final class CustomerWorkflow {
                     requestId.isBlank() ? null : requestId);
             String orderNo = value("activeOrderNo", "");
             runtime.activeOrderNo(orderNo.isBlank() ? null : orderNo);
+            runtime.conversation((ChatModels.ConversationContext)
+                    config.metadata(CONVERSATION_CONTEXT).orElse(ChatModels.ConversationContext.EMPTY));
             Number selectedId =
                     value("selectedProductId").map(Number.class::cast).orElse(0L);
             runtime.selectedProductId(selectedId.longValue() > 0 ? selectedId.longValue() : null);

@@ -5,6 +5,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.http.HttpMethod.GET;
 import static org.springframework.http.HttpStatus.OK;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.serviceflow.exception.ServiceFlowException;
 import com.serviceflow.infrastructure.redis.ChatMemory;
 import com.serviceflow.mapper.OrderMapper;
 import com.serviceflow.model.ChatModels;
@@ -208,8 +211,8 @@ class ServiceFlowIntegrationIT {
     }
 
     @Test
-    void comparisonSelectionSurvivesPartialComparisonAndResponseReplay(
-            @Autowired com.fasterxml.jackson.databind.ObjectMapper mapper) throws Exception {
+    void comparisonSelectionSurvivesPartialComparisonAndResponseReplay(@Autowired ObjectMapper mapper)
+            throws Exception {
         String prefix =
                 "CHECK-COMPARE-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
         var skus = java.util.stream.IntStream.rangeClosed(1, 10)
@@ -235,14 +238,18 @@ class ServiceFlowIntegrationIT {
                     "对比10款手机：" + String.join("、", skus.subList(0, 8)),
                     UUID.randomUUID().toString(),
                     null);
-            assertThat(http.postForObject(path + "/stream", new HttpEntity<>(start, headers), String.class))
-                    .contains("comparison_selection_required")
-                    .doesNotContain("product_comparison");
+            String started = http.postForObject(path + "/stream", new HttpEntity<>(start, headers), String.class);
+            assertThat(started).contains("comparison_selection_required").doesNotContain("product_comparison");
             var history = http.exchange(path, GET, new HttpEntity<>(headers), ChatModels.Message[].class)
                     .getBody();
-            var pending = mapper.readTree(history[1].metadataJson()).path("pendingComparison");
+            var initial = mapper.readTree(history[1].metadataJson());
+            var initialEvents = initial.path("events");
+            assertThat(initialEvents).isEqualTo(donePayload(mapper, started).path("events"));
+            String cardEventId = initialEvents.get(1).path("eventId").asText();
+            var pending = initial.path("pendingComparison");
             assertThat(pending.path("targets").size()).isEqualTo(10);
             String id = pending.path("comparisonId").asText();
+            String revision = pending.path("revision").asText();
 
             var partial = new ChatModels.MessageRequest(
                     "先比较已确认商品",
@@ -250,12 +257,17 @@ class ServiceFlowIntegrationIT {
                     null,
                     null,
                     null,
-                    new ChatModels.ComparisonSelection(id, null, null, null, true));
-            assertThat(http.postForObject(path + "/stream", new HttpEntity<>(partial, headers), String.class))
+                    new ChatModels.ComparisonSelection(id, null, null, null, true, false, revision),
+                    cardEventId);
+            String partialResponse =
+                    http.postForObject(path + "/stream", new HttpEntity<>(partial, headers), String.class);
+            assertThat(partialResponse)
                     .contains("product_comparison", "comparison_selection_required", "本次比较已确认的 8 款")
                     .doesNotContain(skus.get(8), skus.get(9));
-            assertThat(http.postForObject(path + "/stream", new HttpEntity<>(partial, headers), String.class))
-                    .contains("product_comparison", "comparison_selection_required", "\"replayed\":true");
+            String replayed = http.postForObject(path + "/stream", new HttpEntity<>(partial, headers), String.class);
+            assertThat(replayed).contains("product_comparison", "comparison_selection_required", "\"replayed\":true");
+            assertThat(donePayload(mapper, replayed).path("events"))
+                    .isEqualTo(donePayload(mapper, partialResponse).path("events"));
 
             for (int index = 9; index >= 8; index--) {
                 var complete = new ChatModels.MessageRequest(
@@ -266,11 +278,31 @@ class ServiceFlowIntegrationIT {
                         null,
                         new ChatModels.ComparisonSelection(id, index, null, skus.get(index), false));
                 var response = http.postForObject(path + "/stream", new HttpEntity<>(complete, headers), String.class);
-                if (index == 9) assertThat(response).contains("已确认 9 款").doesNotContain("product_comparison");
-                else assertThat(response).contains("product_comparison", skus.get(8), skus.get(9));
+                if (index == 9) {
+                    assertThat(response).contains("已确认 9 款").doesNotContain("product_comparison");
+                    var stale = new ChatModels.MessageRequest(
+                            "补充商品",
+                            UUID.randomUUID().toString(),
+                            null,
+                            null,
+                            null,
+                            new ChatModels.ComparisonSelection(id, 8, null, skus.get(8), false, false, revision),
+                            cardEventId);
+                    assertThat(http.postForObject(path + "/stream", new HttpEntity<>(stale, headers), String.class))
+                            .contains("比较选项已更新", "comparison_selection_required")
+                            .doesNotContain("product_comparison");
+                } else {
+                    assertThat(response).contains("product_comparison", skus.get(8), skus.get(9));
+                }
             }
             history = http.exchange(path, GET, new HttpEntity<>(headers), ChatModels.Message[].class)
                     .getBody();
+            var selectionEvent =
+                    mapper.readTree(history[2].metadataJson()).path("events").get(1);
+            assertThat(selectionEvent.path("type").asText()).isEqualTo("selection");
+            assertThat(selectionEvent.path("turnId").asText()).isEqualTo(partial.clientRequestId());
+            assertThat(selectionEvent.path("data").path("sourceCardEventId").asText())
+                    .isEqualTo(cardEventId);
             var full = mapper.readTree(history[history.length - 1].metadataJson())
                     .path("productComparison")
                     .path("products");
@@ -278,6 +310,13 @@ class ServiceFlowIntegrationIT {
         } finally {
             jdbc.update("DELETE FROM product WHERE sku LIKE ?", prefix + "-%");
         }
+    }
+
+    private JsonNode donePayload(ObjectMapper mapper, String stream) throws Exception {
+        var done = java.util.regex.Pattern.compile("(?m)^event:done\\r?\\ndata:(.+)$")
+                .matcher(stream);
+        assertThat(done.find()).as("SSE completion event").isTrue();
+        return mapper.readTree(done.group(1));
     }
 
     @Test
@@ -357,6 +396,87 @@ class ServiceFlowIntegrationIT {
         assertThat(memory.history(subject, session))
                 .extracting(row -> row.get("content"))
                 .containsExactly("你好", "新答案");
+    }
+
+    @Test
+    void concurrentCustomerTurnsCannotBothAdvanceTheSameEventContext(
+            @Autowired ChatSessionService sessions, @Autowired ChatRequestStore requests) throws Exception {
+        var owner = chatPrincipal(false);
+        String publicId = sessions.create(owner, "会话状态竞争").publicId();
+        long session = sessions.requireCustomerSession(owner, publicId);
+        String first = UUID.randomUUID().toString();
+        String second = UUID.randomUUID().toString();
+        var firstExecution = requests.begin(session, first, "从第一张卡继续");
+        var secondExecution = requests.begin(session, second, "从同一张卡继续");
+        var firstContext = new ChatModels.ContextUpdate(null, "{\"comparison_state\":\"" + first + "\"}");
+        var secondContext = new ChatModels.ContextUpdate(null, "{\"comparison_state\":\"" + second + "\"}");
+        try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
+            var a = threads.submit(() -> publishContext(requests, session, first, firstExecution, firstContext));
+            var b = threads.submit(() -> publishContext(requests, session, second, secondExecution, secondContext));
+            assertThat(java.util.List.of(a.get(), b.get())).containsExactlyInAnyOrder(true, false);
+            assertThat(requests.eventContext(session)).contains(a.get() ? first : second);
+        }
+        assertThat(sessions.messages(owner, publicId))
+                .extracting(ChatModels.Message::role)
+                .containsExactly("USER", "USER", "ASSISTANT");
+    }
+
+    private boolean publishContext(
+            ChatRequestStore requests,
+            long session,
+            String request,
+            ChatRequestStore.BeginResult execution,
+            ChatModels.ContextUpdate context) {
+        try {
+            requests.complete(
+                    session,
+                    request,
+                    execution.executionId(),
+                    UUID.randomUUID().toString(),
+                    "已保存",
+                    "PRODUCT_COMPARE",
+                    "{}",
+                    context);
+            return true;
+        } catch (ServiceFlowException conflict) {
+            assertThat(conflict.getMessage()).contains("会话选项已更新");
+            return false;
+        }
+    }
+
+    @Test
+    void guestEventContextConflictLeavesHistoryAndReplayUnchanged(@Autowired ChatMemory memory) {
+        String subject = "guest:" + UUID.randomUUID();
+        String session = memory.createGuestSession(subject, "访客会话状态竞争");
+        String first = UUID.randomUUID().toString();
+        String second = UUID.randomUUID().toString();
+        assertThat(memory.claimGuestRequest(subject, session, first, "first").started())
+                .isTrue();
+        assertThat(memory.claimGuestRequest(subject, session, second, "second").started())
+                .isTrue();
+        String next = "{\"comparison_state\":\"" + first + "\"}";
+        var reply =
+                new ChatMemory.CompletedResponse("reply", "已保存", "PRODUCT_COMPARE", java.util.List.of(), false, "{}");
+        assertThat(memory.completeGuestRequest(
+                        subject, session, first, "first", "第一轮", "{}", reply, new ChatModels.ContextUpdate(null, next)))
+                .isTrue();
+        assertThatThrownBy(() -> memory.completeGuestRequest(
+                        subject,
+                        session,
+                        second,
+                        "second",
+                        "第二轮",
+                        "{}",
+                        reply,
+                        new ChatModels.ContextUpdate(null, "{}")))
+                .isInstanceOf(ServiceFlowException.class)
+                .hasMessageContaining("会话选项已更新");
+        assertThat(memory.eventContext(subject, session)).isEqualTo(next);
+        assertThat(memory.claimGuestRequest(subject, session, second, "retry").completed())
+                .isNull();
+        assertThat(memory.history(subject, session))
+                .extracting(row -> row.get("content"))
+                .containsExactly("第一轮", "已保存");
     }
 
     @Test
@@ -526,9 +646,7 @@ class ServiceFlowIntegrationIT {
 
     @Test
     void orderConversationPersistsCandidatesAndSelectsWithoutExecutingCancellation(
-            @Autowired com.serviceflow.security.JwtService jwt,
-            @Autowired com.fasterxml.jackson.databind.ObjectMapper json)
-            throws Exception {
+            @Autowired com.serviceflow.security.JwtService jwt, @Autowired ObjectMapper json) throws Exception {
         var owner = chatPrincipal(false);
         long first = searchOrder(owner.customerId(), "PAID", "2026-11-02 16:00:00");
         long second = searchOrder(owner.customerId(), "PAID", "2026-11-02 16:00:00");
@@ -550,16 +668,27 @@ class ServiceFlowIntegrationIT {
         var history = http.exchange(
                         path, GET, new HttpEntity<>(headers), com.serviceflow.model.ChatModels.Message[].class)
                 .getBody();
-        var candidates = json.readTree(history[1].metadataJson()).path("orderCandidates");
+        var metadata = json.readTree(history[1].metadataJson());
+        var candidateEvents = metadata.path("events");
+        assertThat(candidateEvents).isEqualTo(donePayload(json, response).path("events"));
+        var candidates = metadata.path("orderCandidates");
         assertThat(candidates.path("items").size()).isEqualTo(2);
         String queryId = candidates.path("queryId").asText();
         var select = new com.serviceflow.model.ChatModels.MessageRequest(
                 "选择订单",
                 UUID.randomUUID().toString(),
                 null,
-                new com.serviceflow.model.ChatModels.OrderSelection(queryId, firstNo));
+                new com.serviceflow.model.ChatModels.OrderSelection(queryId, firstNo),
+                null,
+                null,
+                candidateEvents.get(1).path("eventId").asText());
         String selected = http.postForObject(path + "/stream", new HttpEntity<>(select, headers), String.class);
         assertThat(selected).contains(firstNo).contains("action_required").contains("二次确认");
+        assertThat(donePayload(
+                                json,
+                                http.postForObject(path + "/stream", new HttpEntity<>(select, headers), String.class))
+                        .path("events"))
+                .isEqualTo(donePayload(json, selected).path("events"));
         assertThat(jdbc.queryForObject("SELECT status FROM customer_order WHERE id=?", String.class, first))
                 .isEqualTo("PAID");
         assertThat(jdbc.queryForObject(
@@ -584,6 +713,32 @@ class ServiceFlowIntegrationIT {
                 null,
                 new com.serviceflow.model.ChatModels.OrderSelection(queryId, firstNo));
         assertThat(http.postForObject(path + "/stream", new HttpEntity<>(stale, headers), String.class))
+                .contains("过期")
+                .doesNotContain("action_required");
+
+        var newQuery =
+                new ChatModels.MessageRequest(query.message(), UUID.randomUUID().toString(), null);
+        String refreshed = http.postForObject(path + "/stream", new HttpEntity<>(newQuery, headers), String.class);
+        JsonNode newCard = donePayload(json, refreshed).path("events").get(1);
+        var expired = new ChatModels.MessageRequest(
+                "选择订单",
+                UUID.randomUUID().toString(),
+                null,
+                new ChatModels.OrderSelection(
+                        newCard.path("data").path("queryId").asText(), firstNo),
+                null,
+                null,
+                newCard.path("eventId").asText());
+        var other = http.postForObject("/chat/sessions", new HttpEntity<>(headers), ChatModels.Session.class);
+        String otherPath = "/chat/sessions/" + other.publicId() + "/messages/stream";
+        assertThat(http.postForObject(otherPath, new HttpEntity<>(expired, headers), String.class))
+                .contains("过期")
+                .doesNotContain("action_required");
+        assertThat(jdbc.update(
+                        "UPDATE chat_message SET metadata=JSON_SET(metadata,'$.contextExpiresAt',1) WHERE public_id=?",
+                        donePayload(json, refreshed).path("messageId").asText()))
+                .isOne();
+        assertThat(http.postForObject(path + "/stream", new HttpEntity<>(expired, headers), String.class))
                 .contains("过期")
                 .doesNotContain("action_required");
     }
@@ -1164,7 +1319,6 @@ class ServiceFlowIntegrationIT {
     void workflowShortcutsKeepAuthorizationAndSkipModelCalls(
             @Autowired com.serviceflow.service.ProductService products,
             @Autowired com.serviceflow.agent.ProductReferenceResolver productReferences,
-            @Autowired ChatMemory memory,
             @Autowired com.fasterxml.jackson.databind.ObjectMapper json,
             @Autowired org.springframework.boot.autoconfigure.data.redis.RedisProperties redisProperties,
             @Autowired org.springframework.data.redis.core.StringRedisTemplate redis) {
@@ -1177,7 +1331,6 @@ class ServiceFlowIntegrationIT {
                 org.mockito.Mockito.mock(com.serviceflow.service.ActionDecisionService.class),
                 org.mockito.Mockito.mock(com.serviceflow.service.TicketService.class),
                 org.mockito.Mockito.mock(com.serviceflow.rag.RagService.class),
-                memory,
                 json,
                 redisProperties,
                 redis,

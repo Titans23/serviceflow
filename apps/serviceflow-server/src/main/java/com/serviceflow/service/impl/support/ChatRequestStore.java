@@ -6,10 +6,14 @@ import com.serviceflow.mapper.ChatMapper;
 import com.serviceflow.model.ChatModels;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 @Service
 public class ChatRequestStore {
@@ -28,13 +32,18 @@ public class ChatRequestStore {
      */
     @Transactional
     public BeginResult begin(long sessionId, String clientRequestId, String message) {
+        return begin(sessionId, clientRequestId, message, "{}");
+    }
+
+    @Transactional
+    public BeginResult begin(long sessionId, String clientRequestId, String message, String userMetadata) {
         // 按请求键锁定当前行。写入的执行标识用于区分首次插入和并发提交。
         String executionId = UUID.randomUUID().toString();
         chats.insertRequest(sessionId, clientRequestId, executionId);
         ChatMapper.RequestRow request = chats.request(sessionId, clientRequestId);
         if (executionId.equals(request.executionId())) {
             String userMessageId = UUID.randomUUID().toString();
-            chats.insertMessage(userMessageId, sessionId, null, "USER", message, null, "{}");
+            chats.insertMessage(userMessageId, sessionId, null, "USER", message, null, userMetadata);
             chats.attachUserMessage(sessionId, clientRequestId, userMessageId);
             return new BeginResult(executionId, true, null);
         }
@@ -66,9 +75,46 @@ public class ChatRequestStore {
             String answer,
             String intent,
             String metadata) {
+        complete(sessionId, clientRequestId, executionId, messageId, answer, intent, metadata, null);
+    }
+
+    @Transactional
+    public void complete(
+            long sessionId,
+            String clientRequestId,
+            String executionId,
+            String messageId,
+            String answer,
+            String intent,
+            String metadata,
+            ChatModels.ContextUpdate context) {
         // 先锁定并校验执行权，写入消息失败时请求状态随事务回滚。
         if (chats.completeRequest(sessionId, clientRequestId, executionId, messageId) != 1) throw inProgress();
+        if (context != null) {
+            var current = requireEventContext(sessionId, true);
+            if (!Objects.equals(current.heads(), context.expected())) throw ServiceFlowException.conversationChanged();
+            if (context.next() != null) chats.updateEventContext(sessionId, context.next());
+        }
         chats.insertMessage(messageId, sessionId, clientRequestId, "ASSISTANT", answer, intent, metadata);
+    }
+
+    public String eventContext(long sessionId) {
+        return requireEventContext(sessionId, false).heads();
+    }
+
+    public String completedMetadata(long sessionId, String requestId) {
+        var message = chats.completed(sessionId, requestId);
+        return message == null ? null : message.metadataJson();
+    }
+
+    public List<Map<String, String>> recentHistory(long sessionId, String requestId) {
+        return chats.recentHistory(sessionId, requestId).reversed();
+    }
+
+    private ChatMapper.EventContextRow requireEventContext(long sessionId, boolean lock) {
+        var context = chats.eventContext(sessionId, lock);
+        if (context == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "会话不存在");
+        return context;
     }
 
     public void fail(long sessionId, String clientRequestId, String executionId, String errorCode) {

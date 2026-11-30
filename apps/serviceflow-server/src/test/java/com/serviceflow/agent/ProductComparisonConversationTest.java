@@ -8,7 +8,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.serviceflow.ai.AiGateway;
 import com.serviceflow.ai.AiGateway.ProductReference;
 import com.serviceflow.ai.AiGateway.ProductTarget;
-import com.serviceflow.infrastructure.redis.ChatMemory;
+import com.serviceflow.model.ChatModels;
 import com.serviceflow.model.ChatModels.ComparisonSelection;
 import com.serviceflow.model.ChatModels.PendingComparison;
 import com.serviceflow.model.ProductModels;
@@ -16,6 +16,7 @@ import com.serviceflow.model.ProductModels.ProductView;
 import com.serviceflow.rag.RerankerClient;
 import com.serviceflow.security.CurrentPrincipal;
 import com.serviceflow.service.ProductService;
+import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -26,12 +27,10 @@ import org.junit.jupiter.api.Test;
 
 class ProductComparisonConversationTest {
     private final ProductService products = mock(ProductService.class);
-    private final ChatMemory memory = mock(ChatMemory.class);
     private final RerankerClient reranker = mock(RerankerClient.class);
     private final ProductReferenceResolver resolver =
             new ProductReferenceResolver(products, reranker, true, "cloud", .2);
-    private final ProductComparisonConversation conversation =
-            new ProductComparisonConversation(products, resolver, memory);
+    private final ProductComparisonConversation conversation = new ProductComparisonConversation(products, resolver);
     private final AtomicReference<PendingComparison> stored = new AtomicReference<>();
     private final List<Map.Entry<String, Object>> events = new ArrayList<>();
     private final List<ProductView> fixtures =
@@ -51,15 +50,6 @@ class ProductComparisonConversationTest {
                     List.of("storage"),
                     ids.stream().map(id -> fixtures.get(id.intValue() - 1)).toList());
         });
-        when(memory.pendingComparison("guest", "session")).thenAnswer(call -> stored.get());
-        doAnswer(call -> {
-                    stored.set(call.getArgument(2));
-                    return null;
-                })
-                .when(memory)
-                .putPendingComparison(eq("guest"), eq("session"), any());
-        when(memory.updatePendingComparison(eq("guest"), eq("session"), any(), any()))
-                .thenAnswer(call -> stored.compareAndSet(call.getArgument(2), call.getArgument(3)));
     }
 
     @Test
@@ -170,7 +160,9 @@ class ProductComparisonConversationTest {
         var selection = new ComparisonSelection(stored.get().comparisonId(), 1, null, "Phone 2", false);
         assertThat(continueWith(selection).productIds()).containsExactly(1L, 2L);
         assertThat(continueWith(selection).productIds()).containsExactly(1L, 2L);
-        verify(memory).updatePendingComparison(eq("guest"), eq("session"), any(), any());
+        assertThat(events)
+                .filteredOn(event -> event.getKey().equals(ChatModels.COMPARISON_STATE))
+                .hasSize(2);
     }
 
     @Test
@@ -187,7 +179,9 @@ class ProductComparisonConversationTest {
                         .productIds())
                 .containsExactly(1L, 2L, 3L);
         assertThat(continueWith(skip).productIds()).containsExactly(1L, 2L, 3L);
-        verify(memory, times(2)).updatePendingComparison(eq("guest"), eq("session"), any(), any());
+        assertThat(events)
+                .filteredOn(event -> event.getKey().equals(ChatModels.COMPARISON_STATE))
+                .hasSize(3);
     }
 
     @Test
@@ -207,7 +201,7 @@ class ProductComparisonConversationTest {
     }
 
     @Test
-    void existingComparisonSnapshotsStillRoundTripForRedisCompareAndSet() throws Exception {
+    void existingComparisonSnapshotsStillRoundTripWithoutARevision() throws Exception {
         var mapper = new ObjectMapper();
         String legacy =
                 "{\"comparisonId\":\"comparison\",\"targets\":[{\"label\":\"Phone\",\"confirmed\":null,\"candidates\":[]}]}";
@@ -238,23 +232,29 @@ class ProductComparisonConversationTest {
     void asksForFewerProductsWhenTheRequestedCountExceedsTen() {
         var reply = start(List.of(), 11, false);
         assertThat(reply.answer()).contains("最多比较 10 款");
-        verify(memory).clearPendingComparison("guest", "session");
+        assertThat(events).contains(new AbstractMap.SimpleImmutableEntry<>(ChatModels.COMPARISON_STATE, null));
         verifyNoInteractions(products);
     }
 
     private CustomerWorkflow.Result start(List<ProductTarget> targets, int count, boolean semantic) {
-        return conversation.start(
-                state(), targets, count, semantic, (name, value) -> events.add(Map.entry(name, value)));
+        return conversation.start(state(), targets, count, semantic, this::recordEvent);
     }
 
     private CustomerWorkflow.Result continueWith(ComparisonSelection selection) {
         var state = state();
         state.comparisonSelection(selection);
-        return conversation.continueComparison(state, (name, value) -> events.add(Map.entry(name, value)));
+        return conversation.continueComparison(state, this::recordEvent);
     }
 
     private ServiceFlowState state() {
-        return new ServiceFlowState("session", new CurrentPrincipal("guest", "GUEST", null), "对比商品", null);
+        var state = new ServiceFlowState("session", new CurrentPrincipal("guest", "GUEST", null), "对比商品", null);
+        state.conversation(new ChatModels.ConversationContext(null, null, null, stored.get()));
+        return state;
+    }
+
+    private void recordEvent(String name, Object value) {
+        events.add(new AbstractMap.SimpleImmutableEntry<>(name, value));
+        if (ChatModels.COMPARISON_STATE.equals(name)) stored.set((PendingComparison) value);
     }
 
     private ProductTarget target(String label) {

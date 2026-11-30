@@ -8,6 +8,10 @@ import java.time.Instant;
 import java.util.List;
 
 public final class ChatModels {
+    public static final String PRODUCT_STATE = "product_state";
+    public static final String ORDER_STATE = "order_state";
+    public static final String COMPARISON_STATE = "comparison_state";
+
     private ChatModels() {}
 
     public record PageContext(Long productId, String orderNo) {
@@ -24,7 +28,18 @@ public final class ChatModels {
             @jakarta.validation.constraints.Positive Long productId,
             @jakarta.validation.constraints.Size(max = 120) String term,
             boolean compareConfirmed,
-            boolean skipTarget) {
+            boolean skipTarget,
+            @jakarta.validation.constraints.Size(max = 36) String revision) {
+        public ComparisonSelection(
+                String comparisonId,
+                Integer targetIndex,
+                Long productId,
+                String term,
+                boolean compareConfirmed,
+                boolean skipTarget) {
+            this(comparisonId, targetIndex, productId, term, compareConfirmed, skipTarget, null);
+        }
+
         public ComparisonSelection(
                 String comparisonId, Integer targetIndex, Long productId, String term, boolean compareConfirmed) {
             this(comparisonId, targetIndex, productId, term, compareConfirmed, false);
@@ -37,14 +52,30 @@ public final class ChatModels {
             String label,
             ComparisonProduct confirmed,
             List<ComparisonProduct> candidates,
-            // Redis compares the serialized snapshot. Existing active targets have no skipped field.
             @JsonInclude(JsonInclude.Include.NON_DEFAULT) boolean skipped) {
         public ComparisonTarget(String label, ComparisonProduct confirmed, List<ComparisonProduct> candidates) {
             this(label, confirmed, candidates, false);
         }
     }
 
-    public record PendingComparison(String comparisonId, List<ComparisonTarget> targets) {}
+    public record PendingComparison(
+            String comparisonId,
+            List<ComparisonTarget> targets,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String revision) {
+        public PendingComparison(String comparisonId, List<ComparisonTarget> targets) {
+            this(comparisonId, targets, null);
+        }
+    }
+
+    public record OrderCandidates(
+            String queryId, List<OrderModels.Summary> items, boolean hasMore, boolean cancellation) {}
+
+    public record ConversationContext(
+            Long productId, String orderNo, OrderCandidates orders, PendingComparison comparison) {
+        public static final ConversationContext EMPTY = new ConversationContext(null, null, null, null);
+    }
+
+    public record ContextUpdate(String expected, String next) {}
 
     public record MessageRequest(
             @NotBlank String message,
@@ -56,7 +87,18 @@ public final class ChatModels {
             PageContext pageContext,
             @jakarta.validation.Valid OrderSelection orderSelection,
             @jakarta.validation.constraints.Positive Long selectedProductId,
-            @jakarta.validation.Valid ComparisonSelection comparisonSelection) {
+            @jakarta.validation.Valid ComparisonSelection comparisonSelection,
+            @jakarta.validation.constraints.Size(max = 64) String sourceCardEventId) {
+        public MessageRequest(
+                String message,
+                String clientRequestId,
+                PageContext pageContext,
+                OrderSelection orderSelection,
+                Long selectedProductId,
+                ComparisonSelection comparisonSelection) {
+            this(message, clientRequestId, pageContext, orderSelection, selectedProductId, comparisonSelection, null);
+        }
+
         public MessageRequest(
                 String message,
                 String clientRequestId,
@@ -80,6 +122,8 @@ public final class ChatModels {
 
     public record Message(
             String publicId, String role, String content, String intent, String metadataJson, Instant createdAt) {}
+
+    public record Event(String eventId, String turnId, String type, String name, Object data) {}
 
     public record CreateSessionRequest(String title) {}
 

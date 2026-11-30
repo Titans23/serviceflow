@@ -6,9 +6,9 @@ import static org.mockito.Mockito.*;
 
 import com.serviceflow.ai.AiGateway;
 import com.serviceflow.ai.AiGateway.OrderCommand;
-import com.serviceflow.infrastructure.redis.ChatMemory;
 import com.serviceflow.model.ChatActionModels;
 import com.serviceflow.model.ChatModels;
+import com.serviceflow.model.ChatModels.OrderCandidates;
 import com.serviceflow.model.OrderModels;
 import com.serviceflow.security.CurrentPrincipal;
 import com.serviceflow.service.ActionDecisionService;
@@ -30,42 +30,15 @@ import org.springframework.web.server.ResponseStatusException;
 class OrderConversationTest {
     private final AiGateway ai = mock(AiGateway.class);
     private final OrderService orders = mock(OrderService.class);
-    private final ChatMemory memory = mock(ChatMemory.class);
     private final ActionDecisionService actions = mock(ActionDecisionService.class);
-    private final OrderConversation conversation = new OrderConversation(ai, orders, memory, actions);
-    private final AtomicReference<ChatMemory.OrderCandidates> pending = new AtomicReference<>();
+    private final OrderConversation conversation = new OrderConversation(ai, orders, actions);
+    private final AtomicReference<OrderCandidates> pending = new AtomicReference<>();
     private final AtomicReference<String> active = new AtomicReference<>();
     private final List<Map.Entry<String, Object>> events = new ArrayList<>();
     private static final String FIRST = "SF202611030001", SECOND = "SF202611030002";
 
     @BeforeEach
     void setup() {
-        when(memory.orderCandidates("owner", "session")).thenAnswer(call -> pending.get());
-        when(memory.activeOrder("owner", "session")).thenAnswer(call -> active.get());
-        doAnswer(call -> {
-                    pending.set(call.getArgument(2));
-                    return null;
-                })
-                .when(memory)
-                .putOrderCandidates(eq("owner"), eq("session"), any());
-        doAnswer(call -> {
-                    pending.set(null);
-                    return null;
-                })
-                .when(memory)
-                .clearOrderCandidates("owner", "session");
-        doAnswer(call -> {
-                    active.set(call.getArgument(2));
-                    return null;
-                })
-                .when(memory)
-                .setActiveOrder(eq("owner"), eq("session"), anyString());
-        doAnswer(call -> {
-                    active.set(null);
-                    return null;
-                })
-                .when(memory)
-                .clearActiveOrder("owner", "session");
         when(orders.get(anyString(), eq(7L))).thenAnswer(call -> view(call.getArgument(0)));
         when(orders.canCancel(anyString(), eq(7L))).thenReturn(true);
         when(actions.prepare(any(), any())).thenReturn("pending-action");
@@ -104,7 +77,7 @@ class OrderConversationTest {
 
     @Test
     void validatesCandidateCardQueryIdAndMembershipBeforeSelecting() {
-        pending.set(new ChatMemory.OrderCandidates("latest", List.of(summary(FIRST), summary(SECOND)), false, false));
+        pending.set(new OrderCandidates("latest", List.of(summary(FIRST), summary(SECOND)), false, false));
         var stale = state("选择订单");
         stale.orderSelection(new ChatModels.OrderSelection("old", FIRST));
         assertThat(run(stale).answer()).contains("过期");
@@ -125,13 +98,13 @@ class OrderConversationTest {
         when(orders.get("SF999999999999", 7L)).thenThrow(new ResponseStatusException(HttpStatus.NOT_FOUND));
         assertThatThrownBy(() -> run(request)).isInstanceOf(ResponseStatusException.class);
         verifyNoInteractions(ai);
-        verify(memory, never()).setActiveOrder(anyString(), anyString(), anyString());
+        assertThat(active.get()).isNull();
     }
 
     @Test
     void explicitOrderSwitchRechecksOwnershipAndDoesNotInheritCancellation() {
         active.set(FIRST);
-        pending.set(new ChatMemory.OrderCandidates("latest", List.of(summary(FIRST)), false, true));
+        pending.set(new OrderCandidates("latest", List.of(summary(FIRST)), false, true));
         assertThat(run(state("查询 " + SECOND)).answer()).contains(SECOND);
         assertThat(active.get()).isEqualTo(SECOND);
         verify(actions, never()).prepare(any(), any());
@@ -154,7 +127,7 @@ class OrderConversationTest {
 
     @Test
     void outOfRangeSelectionDoesNotChooseAnOrder() {
-        pending.set(new ChatMemory.OrderCandidates("latest", List.of(summary(FIRST)), false, true));
+        pending.set(new OrderCandidates("latest", List.of(summary(FIRST)), false, true));
         assertThat(run(state("第二笔")).answer()).contains("不能确定");
         verify(orders, never()).search(anyLong(), any(), any(), anyInt());
         verify(actions, never()).prepare(any(), any());
@@ -162,7 +135,7 @@ class OrderConversationTest {
 
     @Test
     void modelCanSelectOnlyFromTheCurrentCandidatesAndCanChangeCancelToQuery() {
-        pending.set(new ChatMemory.OrderCandidates("latest", List.of(summary(FIRST), summary(SECOND)), false, true));
+        pending.set(new OrderCandidates("latest", List.of(summary(FIRST), summary(SECOND)), false, true));
         plan(new OrderCommand.SelectCandidate(2));
         assertThat(run(state("先别取消，查便宜的那笔")).answer()).contains(SECOND);
         verify(actions, never()).prepare(any(), any());
@@ -208,7 +181,7 @@ class OrderConversationTest {
 
     @Test
     void withdrawingCancellationClearsCandidateIntentBeforeLaterSelection() {
-        pending.set(new ChatMemory.OrderCandidates("latest", List.of(summary(FIRST), summary(SECOND)), false, true));
+        pending.set(new OrderCandidates("latest", List.of(summary(FIRST), summary(SECOND)), false, true));
         plan(new OrderCommand.AskUser());
         run(state("不用取消，先查状态"));
         assertThat(pending.get().cancellation()).isFalse();
@@ -243,7 +216,7 @@ class OrderConversationTest {
 
     @Test
     void dataAccessFailurePreservesTheCurrentCandidateList() {
-        pending.set(new ChatMemory.OrderCandidates("latest", List.of(summary(FIRST)), false, false));
+        pending.set(new OrderCandidates("latest", List.of(summary(FIRST)), false, false));
         when(orders.search(eq(7L), any(), isNull(), eq(10)))
                 .thenThrow(new org.springframework.dao.DataAccessResourceFailureException("temporary"));
 
@@ -291,7 +264,15 @@ class OrderConversationTest {
     }
 
     private CustomerWorkflow.Result run(ServiceFlowState state) {
-        return conversation.respond(state, (name, value) -> events.add(Map.entry(name, value)));
+        state.conversation(new ChatModels.ConversationContext(null, active.get(), pending.get(), null));
+        return conversation.respond(state, (name, value) -> {
+            if (ChatModels.ORDER_STATE.equals(name)) {
+                pending.set(value instanceof OrderCandidates candidates ? candidates : null);
+                active.set(value instanceof OrderModels.OrderView order ? order.orderNo() : null);
+            } else {
+                events.add(Map.entry(name, value));
+            }
+        });
     }
 
     private OrderModels.Summary summary(String orderNo) {

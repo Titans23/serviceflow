@@ -3,6 +3,7 @@ package com.serviceflow.mapper;
 import com.serviceflow.model.ChatModels;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
@@ -20,6 +21,13 @@ public interface ChatMapper {
     Long sessionDatabaseId(@Param("publicId") String publicId, @Param("customerId") long customerId);
 
     List<ChatModels.Message> messages(@Param("sessionId") long sessionId);
+
+    List<Map<String, String>> recentHistory(
+            @Param("sessionId") long sessionId, @Param("clientRequestId") String clientRequestId);
+
+    EventContextRow eventContext(@Param("sessionId") long sessionId, @Param("lock") boolean lock);
+
+    int updateEventContext(@Param("sessionId") long sessionId, @Param("heads") String heads);
 
     ChatModels.Message completed(@Param("sessionId") long sessionId, @Param("clientRequestId") String clientRequestId);
 
@@ -63,4 +71,6 @@ public interface ChatMapper {
             @Param("errorCode") String errorCode);
 
     record RequestRow(String status, String executionId) {}
+
+    record EventContextRow(long sessionId, String heads) {}
 }

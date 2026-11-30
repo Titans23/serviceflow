@@ -30,6 +30,8 @@ const markdown = new MarkdownIt({ html: false, breaks: true, linkify: true })
 type ComparisonProduct = { id: number; name: string; sku: string }
 type PendingComparison = {
   comparisonId: string
+  cardEventId?: string
+  revision?: string
   targets: {
     label: string
     confirmed: ComparisonProduct | null
@@ -39,6 +41,7 @@ type PendingComparison = {
 }
 type ComparisonSelection = {
   comparisonId: string
+  revision?: string
   targetIndex?: number
   productId?: number
   term?: string
@@ -46,6 +49,13 @@ type ComparisonSelection = {
   skipTarget?: boolean
 }
 type OrderSelection = { queryId: string; orderNo: string }
+type ConversationEvent = {
+  eventId: string
+  turnId: string
+  type: 'message' | 'card' | 'selection'
+  name: string
+  data: any
+}
 type ChatTurn = {
   sessionId: string
   owner: string | null
@@ -57,6 +67,7 @@ type ChatTurn = {
     orderSelection?: OrderSelection
     selectedProductId?: number
     comparisonSelection?: ComparisonSelection
+    sourceCardEventId?: string
   }
 }
 
@@ -91,6 +102,35 @@ const latestComparisons = computed(() => {
   }
   return latest
 })
+
+const cardFields: Record<string, string> = {
+  product_selection_required: 'candidates',
+  product_comparison: 'comparison',
+  comparison_selection_required: 'pendingComparison',
+  order: 'order',
+  order_selection_required: 'orderCandidates',
+  action_required: 'action',
+  ticket: 'ticket',
+}
+
+function applyConversationEvents(message: any, events: ConversationEvent[]) {
+  for (const event of events) {
+    if (event.type === 'message') {
+      message.content = event.data
+      message.eventId = event.eventId
+    } else if (event.type === 'selection') {
+      message.selection = event.data
+    } else if (event.type === 'card' && cardFields[event.name]) {
+      const field = cardFields[event.name]
+      message[field] = event.data
+      if (field === 'pendingComparison' || field === 'orderCandidates') {
+        message[field] = { ...event.data, cardEventId: event.eventId }
+      } else if (field === 'candidates') {
+        message.productCandidateEventId = event.eventId
+      }
+    }
+  }
+}
 const retryableTurn = shallowRef<ChatTurn | null>(null)
 let chatStream: InstanceType<typeof globalThis.AbortController> | undefined
 let disposed = false
@@ -127,8 +167,12 @@ async function select(id: string, useEntryHint = false) {
   for (const message of history) {
     try {
       const metadata = JSON.parse(message.metadataJson || '{}')
-      message.candidates = metadata.productCandidates
       message.candidateQuestion = metadata.productQuestion
+      if (Array.isArray(metadata.events)) {
+        applyConversationEvents(message, metadata.events)
+        continue
+      }
+      message.candidates = metadata.productCandidates
       message.comparison = metadata.productComparison
       message.pendingComparison = metadata.pendingComparison
       message.orderCandidates = metadata.orderCandidates
@@ -223,6 +267,7 @@ async function send(
   orderSelection?: OrderSelection,
   selectedProductId?: number,
   comparisonSelection?: ComparisonSelection,
+  sourceCardEventId?: string,
 ) {
   if (!input.value.trim() || sending.value || sessionBusy.value) return
   const text = input.value
@@ -235,7 +280,7 @@ async function send(
     input.value = ''
     action.value = null
     followOutput.value = true
-    messages.value.push({ role: 'USER', content: text })
+    messages.value.push({ role: 'USER', content: text, selection: { sourceCardEventId } })
     const assistant: any = reactive({
       role: 'ASSISTANT',
       content: '',
@@ -258,6 +303,7 @@ async function send(
         orderSelection,
         selectedProductId,
         comparisonSelection,
+        sourceCardEventId,
       },
     }
     // 只有最新一轮可恢复。旧气泡保留原内容和中断标记。
@@ -315,13 +361,7 @@ async function receiveTurn(turn: ChatTurn) {
           next.citations = data.citations
           next.degraded = data.degraded
         }
-        if (name === 'product_selection_required') next.candidates = data
-        if (name === 'product_comparison') next.comparison = data
-        if (name === 'comparison_selection_required') next.pendingComparison = data
-        if (name === 'order') next.order = data
-        if (name === 'order_selection_required') next.orderCandidates = data
-        if (name === 'action_required') next.action = data
-        if (name === 'ticket') next.ticket = data
+        if (cardFields[name]) next[cardFields[name]] = data
         if (name === 'done' && data && typeof data === 'object') done = data
         nextTick(scroll)
       },
@@ -334,6 +374,7 @@ async function receiveTurn(turn: ChatTurn) {
       return
     }
     // 收到完成事件后再把卡片和会话上下文交给界面。
+    if (Array.isArray(done.events)) applyConversationEvents(next, done.events)
     Object.assign(assistant, next, {
       publicId: done.messageId,
       interrupted: undefined,
@@ -372,11 +413,15 @@ async function receiveTurn(turn: ChatTurn) {
     nextTick(scroll)
   }
 }
-async function askCandidate(candidate: { id: number }, question: string) {
+async function askCandidate(
+  candidate: { id: number },
+  question: string,
+  sourceCardEventId?: string,
+) {
   if (!question || sending.value || sessionBusy.value) return
   // 同型号的不同容量可能共用一个型号名，用商品 ID 继续回答原问题。
   input.value = question
-  await send(undefined, candidate.id)
+  await send(undefined, candidate.id, undefined, sourceCardEventId)
 }
 function comparisonTermKey(comparison: PendingComparison, index: number) {
   return `${comparison.comparisonId}:${index}`
@@ -403,35 +448,53 @@ async function supplementComparison(
   if (!candidate && !term) return
   const label = candidate ? `${candidate.name}（${candidate.sku}）` : term
   input.value = `补充第 ${targetIndex + 1} 款商品：${label}`
-  await send(undefined, undefined, {
-    comparisonId: comparison.comparisonId,
-    targetIndex,
-    productId: candidate?.id,
-    term: candidate ? undefined : term,
-  })
+  await send(
+    undefined,
+    undefined,
+    {
+      comparisonId: comparison.comparisonId,
+      revision: comparison.revision,
+      targetIndex,
+      productId: candidate?.id,
+      term: candidate ? undefined : term,
+    },
+    comparison.cardEventId,
+  )
 }
 async function skipComparisonTarget(comparison: PendingComparison, targetIndex: number) {
   if (sending.value || sessionBusy.value) return
   input.value = `跳过第 ${targetIndex + 1} 款商品`
-  await send(undefined, undefined, {
-    comparisonId: comparison.comparisonId,
-    targetIndex,
-    skipTarget: true,
-  })
+  await send(
+    undefined,
+    undefined,
+    {
+      comparisonId: comparison.comparisonId,
+      revision: comparison.revision,
+      targetIndex,
+      skipTarget: true,
+    },
+    comparison.cardEventId,
+  )
 }
 async function compareConfirmed(comparison: PendingComparison) {
   if (sending.value || sessionBusy.value) return
   const count = confirmedProducts(comparison).length
   input.value = `先比较已确认的 ${count} 款商品`
   // 传比较编号表达用户的选择。实际纳入表格的商品由后端读取本次比较的快照确定。
-  await send(undefined, undefined, {
-    comparisonId: comparison.comparisonId,
-    compareConfirmed: true,
-  })
+  await send(
+    undefined,
+    undefined,
+    {
+      comparisonId: comparison.comparisonId,
+      revision: comparison.revision,
+      compareConfirmed: true,
+    },
+    comparison.cardEventId,
+  )
 }
-async function chooseOrder(queryId: string, orderNo: string) {
+async function chooseOrder(queryId: string, orderNo: string, sourceCardEventId?: string) {
   input.value = `选择订单 ${orderNo}`
-  await send({ queryId, orderNo })
+  await send({ queryId, orderNo }, undefined, undefined, sourceCardEventId)
 }
 async function confirm(decision: string) {
   if (!action.value || sending.value || confirmationUnknown.value) return
@@ -644,7 +707,13 @@ onMounted(() =>
         data-testid="recovery-storage-warning"
       />
       <div ref="box" class="messages" @scroll="updateScrollIntent">
-        <div v-for="(m, index) in messages" :key="m.id ?? index" :class="['message', m.role]">
+        <div
+          v-for="(m, index) in messages"
+          :key="m.id ?? index"
+          :class="['message', m.role]"
+          :data-event-id="m.eventId"
+          :data-source-card-id="m.selection?.sourceCardEventId"
+        >
           <p
             v-if="sending && index === messages.length - 1 && m.progress && !m.content"
             role="status"
@@ -682,7 +751,7 @@ onMounted(() =>
             <el-button
               v-for="p in m.candidates"
               :key="p.id"
-              @click="askCandidate(p, m.candidateQuestion)"
+              @click="askCandidate(p, m.candidateQuestion, m.productCandidateEventId)"
               >{{ p.name }}（{{ p.sku }}）</el-button
             >
           </div>
@@ -800,7 +869,13 @@ onMounted(() =>
               </p>
               <el-button
                 :disabled="sending || sessionBusy"
-                @click="chooseOrder(m.orderCandidates.queryId, candidate.orderNo)"
+                @click="
+                  chooseOrder(
+                    m.orderCandidates.queryId,
+                    candidate.orderNo,
+                    m.orderCandidates.cardEventId,
+                  )
+                "
                 >选择这笔订单</el-button
               >
             </el-card>

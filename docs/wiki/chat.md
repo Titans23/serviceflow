@@ -21,13 +21,19 @@
 
 重试入口保存在当前聊天页，适用于当前会话的最新一轮。用户可以直接发新一轮，旧气泡保留中断提示。刷新后可以从历史查看已保存的消息。订单取消确认仍使用独立的动作编号和只读核验接口。
 
-确定性业务结果先保存，再发送正文和卡片。流式模型回答在生成完成后保存，然后发送 `done`。升级时先执行 V16 迁移，新代码接管流量前让旧版聊天流结束，确保所有执行者都按执行标识提交和清理。
+确定性业务结果先保存，再发送正文和卡片。流式模型回答在生成完成后保存，然后发送 `done`。升级时先执行 V16 和 V17 迁移。切换应用前让旧版聊天流结束，确保请求按执行标识提交，且会话能记录当前业务事件的引用。
+
+## 会话事件
+
+文字、卡片和用户点选按同一格式组织。登录用户的事件存入 MySQL，访客的事件存入 Redis。SSE 的 `done.events`、重放和历史接口从同一份回复生成事件编号。旧版消息的卡片也能在历史中展示。
+
+会话仅保存当前订单、商品和比较状态所指向的回复。点选订单和比较候选时，后端读取当前事件，并在保存回复时核对会话版本。订单候选和比较清单可在 30 分钟内续接。升级前产生的待选卡片需要重新发起查询或比较。
 
 ## 多商品比较
 
 商品路由一次提取有序目标列表，MySQL 逐项核对 SKU、型号、容量和地区。需要澄清时，`comparison_selection_required` 带已确认商品和逐项候选。比如要比较 10 款、已确认 8 款，用户可补充其余两款，也可先比较已确认的 8 款。
 
-聊天支持比较 2–10 款同类别商品，独立比较页支持 2–3 款。待比较列表在 Redis 按主体与会话保存 30 分钟。通过 `comparisonSelection` 选择候选、补充型号或请求先比较已确认的商品。部分比较后仍可继续补充，候选与对比表都支持历史展示和同请求重放。
+聊天支持比较 2–10 款同类别商品，独立比较页支持 2–3 款。会话按比较编号和版本验证 `comparisonSelection`，用于选择候选、补充型号或先比较已确认的商品。部分比较后仍可继续补充，候选与对比表都支持历史展示和同请求重放。
 
 模型不可用时，规则按明确列出的商品逐项匹配目录。查不准的商品保留为待确认，已确认的商品可以继续比较。
 
@@ -36,6 +42,7 @@
 - [ChatController](../../apps/serviceflow-server/src/main/java/com/serviceflow/controller/ChatController.java)
 - [ChatServiceImpl](../../apps/serviceflow-server/src/main/java/com/serviceflow/service/impl/ChatServiceImpl.java)
 - [ChatRequestStore](../../apps/serviceflow-server/src/main/java/com/serviceflow/service/impl/support/ChatRequestStore.java)
+- [ChatEventCodec](../../apps/serviceflow-server/src/main/java/com/serviceflow/service/impl/support/ChatEventCodec.java)
 - [CustomerWorkflow](../../apps/serviceflow-server/src/main/java/com/serviceflow/agent/CustomerWorkflow.java)
 - [ProductComparisonConversation](../../apps/serviceflow-server/src/main/java/com/serviceflow/agent/ProductComparisonConversation.java)
 - [SseEventWriter](../../apps/serviceflow-server/src/main/java/com/serviceflow/web/sse/SseEventWriter.java)

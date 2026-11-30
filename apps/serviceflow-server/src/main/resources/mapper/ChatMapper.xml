@@ -14,8 +14,24 @@
     <if test="publicId != null">AND public_id=#{publicId}</if>
   </update>
   <select id="messages" resultType="com.serviceflow.model.ChatModels$Message">
-    SELECT public_id,role,content,intent,CAST(metadata AS CHAR) metadata_json,created_at FROM chat_message WHERE session_id=#{sessionId} ORDER BY created_at
+    SELECT public_id,role,content,intent,CAST(metadata AS CHAR) metadata_json,created_at FROM chat_message WHERE session_id=#{sessionId} ORDER BY created_at,id
   </select>
+  <select id="recentHistory" resultType="map">
+    SELECT m.role, m.content
+    FROM chat_request r
+    JOIN chat_message u ON u.session_id=r.session_id AND u.public_id=r.user_message_id
+    JOIN chat_message m ON m.session_id=r.session_id AND m.id &lt; u.id
+    WHERE r.session_id=#{sessionId} AND r.client_request_id=#{clientRequestId}
+    ORDER BY m.created_at DESC, m.id DESC LIMIT 8
+  </select>
+  <select id="eventContext" resultType="com.serviceflow.mapper.ChatMapper$EventContextRow">
+    SELECT id AS session_id, CAST(event_context AS CHAR) AS heads
+    FROM chat_session WHERE id=#{sessionId} AND deleted_at IS NULL
+    <if test="lock">FOR UPDATE</if>
+  </select>
+  <update id="updateEventContext">
+    UPDATE chat_session SET event_context=CAST(#{heads} AS JSON) WHERE id=#{sessionId}
+  </update>
   <select id="completed" resultType="com.serviceflow.model.ChatModels$Message">
     SELECT public_id,role,content,intent,CAST(metadata AS CHAR) metadata_json,created_at FROM chat_message WHERE session_id=#{sessionId} AND client_request_id=#{clientRequestId}
   </select>

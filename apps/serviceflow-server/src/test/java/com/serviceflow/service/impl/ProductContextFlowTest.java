@@ -20,6 +20,7 @@ import com.serviceflow.security.CurrentPrincipal;
 import com.serviceflow.service.AiAuditService;
 import com.serviceflow.service.ChatSessionService;
 import com.serviceflow.service.ProductService;
+import com.serviceflow.service.impl.support.ChatEventCodec;
 import com.serviceflow.service.impl.support.ChatRequestStore;
 import com.serviceflow.web.sse.SseEventWriter;
 import java.util.List;
@@ -65,23 +66,36 @@ class ProductContextFlowTest {
         when(products.resolve("SAMSUNG-S24-US-128")).thenReturn(List.of(samsung));
         when(products.search(null, null, 0, 50))
                 .thenReturn(new ProductModels.ProductPage(List.of(apple, samsung), 0, 50, 2));
-        when(memory.activeProduct(anyString(), anyString())).thenAnswer(call -> remembered.get());
+        when(requests.eventContext(1L))
+                .thenAnswer(call -> remembered.get() == null ? null : "{\"product_state\":\"previous\"}");
+        when(requests.completedMetadata(1L, "previous")).thenAnswer(call -> new ChatEventCodec(mapper)
+                .write(Map.of(
+                        "contextExpiresAt",
+                                java.time.Instant.now().plusSeconds(300).toEpochMilli(),
+                        "events",
+                                List.of(Map.of(
+                                        "name",
+                                        ChatModels.PRODUCT_STATE,
+                                        "state",
+                                        ChatModels.PRODUCT_STATE,
+                                        "data",
+                                        remembered.get())))));
         doAnswer(call -> {
-                    remembered.set(null);
+                    for (var event :
+                            mapper.readTree((String) call.getArgument(6)).path("events")) {
+                        if (ChatModels.PRODUCT_STATE.equals(event.path("state").asText())) {
+                            var data = event.path("data");
+                            remembered.set(data.isIntegralNumber() ? data.longValue() : null);
+                        }
+                    }
                     return null;
                 })
-                .when(memory)
-                .clearActiveProduct(anyString(), anyString());
-        doAnswer(call -> {
-                    remembered.set(call.getArgument(2));
-                    return null;
-                })
-                .when(memory)
-                .setActiveProduct(anyString(), anyString(), anyLong());
-        when(memory.history(anyString(), anyString()))
+                .when(requests)
+                .complete(eq(1L), anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), any());
+        when(requests.recentHistory(anyLong(), anyString()))
                 .thenReturn(List.of(Map.of("role", "ASSISTANT", "content", "上轮旧商品：iPhone 16。")));
         when(sessions.requireCustomerSession(any(), anyString())).thenReturn(1L);
-        when(requests.begin(anyLong(), anyString(), anyString()))
+        when(requests.begin(anyLong(), anyString(), anyString(), anyString()))
                 .thenReturn(new ChatRequestStore.BeginResult("execution-1", true, null));
         when(rag.search(anyString(), eq("PRODUCT_MANUAL"), anyList())).thenAnswer(call -> {
             long id = ((List<Long>) call.getArgument(2)).getFirst();
@@ -189,7 +203,7 @@ class ProductContextFlowTest {
                 "PRODUCT_QUERY",
                 "{\"productCandidates\":[{\"id\":30}]}",
                 java.time.Instant.now());
-        when(requests.begin(anyLong(), anyString(), anyString()))
+        when(requests.begin(anyLong(), anyString(), anyString(), anyString()))
                 .thenReturn(new ChatRequestStore.BeginResult(null, false, completed));
         var emitter = new SseEmitter();
         service.stream(
@@ -223,7 +237,7 @@ class ProductContextFlowTest {
                 })
                 .when(ai)
                 .streamAnswer(anyString(), eq(request.message()), any());
-        when(requests.begin(1L, request.clientRequestId(), request.message()))
+        when(requests.begin(eq(1L), eq(request.clientRequestId()), eq(request.message()), anyString()))
                 .thenAnswer(call -> saved.get() == null
                         ? new ChatRequestStore.BeginResult("attempt", true, null)
                         : new ChatRequestStore.BeginResult(null, false, saved.get()));
@@ -245,7 +259,8 @@ class ProductContextFlowTest {
                         anyString(),
                         anyString(),
                         anyString(),
-                        anyString());
+                        anyString(),
+                        any());
         var disconnected = new SseEmitter();
         doAnswer(call -> {
                     assertThat(saved.get()).isNotNull();
@@ -271,11 +286,18 @@ class ProductContextFlowTest {
                                 "CHAT",
                                 "citations",
                                 List.of(),
+                                "events",
+                                List.of(new ChatModels.Event(
+                                        saved.get().publicId() + ":0",
+                                        request.clientRequestId(),
+                                        "message",
+                                        "ASSISTANT",
+                                        "你好， 欢迎。\n下一行")),
                                 "replayed",
                                 true));
         verify(ai).streamAnswer(anyString(), eq(request.message()), any());
         verify(requests, never()).fail(anyLong(), anyString(), anyString(), anyString());
-        verify(memory).append("owner", "session", "USER", request.message());
+        verifyNoInteractions(memory);
     }
 
     @Test
@@ -301,7 +323,7 @@ class ProductContextFlowTest {
                 })
                 .when(ai)
                 .streamAnswer(anyString(), eq(request.message()), any());
-        when(requests.begin(1L, request.clientRequestId(), request.message()))
+        when(requests.begin(eq(1L), eq(request.clientRequestId()), eq(request.message()), anyString()))
                 .thenReturn(
                         new ChatRequestStore.BeginResult("previous", true, null),
                         new ChatRequestStore.BeginResult("replacement", false, null));
@@ -319,8 +341,9 @@ class ProductContextFlowTest {
                         anyString(),
                         eq("完整回复"),
                         eq("CHAT"),
-                        anyString());
-        verify(memory).append("owner", "session", "USER", request.message());
+                        anyString(),
+                        any());
+        verifyNoInteractions(memory);
         verify(events).send(retry, "token", "完整回复");
         verify(events).send(eq(retry), eq("done"), any());
     }

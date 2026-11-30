@@ -3,8 +3,9 @@ package com.serviceflow.agent;
 import com.serviceflow.ai.AiGateway;
 import com.serviceflow.ai.AiGateway.OrderCommand;
 import com.serviceflow.ai.OrderCancellationIntent;
-import com.serviceflow.infrastructure.redis.ChatMemory;
 import com.serviceflow.model.ChatActionModels;
+import com.serviceflow.model.ChatModels;
+import com.serviceflow.model.ChatModels.OrderCandidates;
 import com.serviceflow.model.OrderModels;
 import com.serviceflow.service.ActionDecisionService;
 import com.serviceflow.service.OrderService;
@@ -12,7 +13,6 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.regex.Pattern;
@@ -33,13 +33,11 @@ final class OrderConversation {
     private static final Pattern ORDINAL = Pattern.compile("^(?:选|选择)?第?([1-9一二三四五六七八九十两])(?:笔|个|单)(?:订单)?[。！!\\s]*$");
     private final AiGateway ai;
     private final OrderService orders;
-    private final ChatMemory memory;
     private final ActionDecisionService actions;
 
-    OrderConversation(AiGateway ai, OrderService orders, ChatMemory memory, ActionDecisionService actions) {
+    OrderConversation(AiGateway ai, OrderService orders, ActionDecisionService actions) {
         this.ai = ai;
         this.orders = orders;
-        this.memory = memory;
         this.actions = actions;
     }
 
@@ -68,13 +66,11 @@ final class OrderConversation {
     }
 
     private CustomerWorkflow.Result respondToCustomer(ServiceFlowState state, BiConsumer<String, Object> events) {
-        String subject = state.principal().subject();
-        String session = state.sessionId();
-        ChatMemory.OrderCandidates pending = memory.orderCandidates(subject, session);
+        OrderCandidates pending = state.conversation().orders();
         // 用户改为查询时，将候选卡的待处理意图切回查询，后续点选也沿用这个意图。
         if (pending != null && pending.cancellation() && OrderCancellationIntent.readOnly(state.query())) {
-            pending = new ChatMemory.OrderCandidates(pending.queryId(), pending.items(), pending.hasMore(), false);
-            memory.putOrderCandidates(subject, session, pending);
+            pending = new OrderCandidates(pending.queryId(), pending.items(), pending.hasMore(), false);
+            events.accept(ChatModels.ORDER_STATE, pending);
         }
         if (state.orderSelection() != null) {
             var selection = state.orderSelection();
@@ -98,7 +94,7 @@ final class OrderConversation {
             return choose(state, pending, index, pending != null && pending.cancellation(), events);
         }
         String current = pending == null ? state.activeOrderNo() : null;
-        if (current == null && pending == null) current = memory.activeOrder(subject, session);
+        if (current == null && pending == null) current = state.conversation().orderNo();
         if (current != null && isCurrentLookup(state.query())) return show(state, current, false, events);
         if (OrderSearchRules.ambiguousStatus(state.query())) {
             return answer("未发货涉及待付款、已付款和处理中，请明确要查询的状态。");
@@ -135,10 +131,8 @@ final class OrderConversation {
             }
             case OrderCommand.SelectCandidate selected -> {
                 // 序号只对发给模型的那组候选有效。模型推断的选择仅用于读单。
-                var latest = memory.orderCandidates(subject, session);
-                yield Objects.equals(pending, latest)
-                        ? choose(state, pending, selected.index(), false, events)
-                        : ask(latest, events);
+                // 提交前会校验这一组候选仍是当前版本。
+                yield choose(state, pending, selected.index(), false, events);
             }
             case OrderCommand.AskUser ignored -> ask(pending, events);
         };
@@ -153,12 +147,9 @@ final class OrderConversation {
         if (found.items().size() == 1 && found.nextCursor() == null) {
             return show(state, found.items().getFirst().orderNo(), cancellation, events);
         }
-        memory.clearActiveOrder(state.principal().subject(), state.sessionId());
-        memory.clearOrderCandidates(state.principal().subject(), state.sessionId());
-        var candidates = new ChatMemory.OrderCandidates(
+        var candidates = new OrderCandidates(
                 UUID.randomUUID().toString(), found.items(), found.nextCursor() != null, cancellation);
-        if (!found.items().isEmpty())
-            memory.putOrderCandidates(state.principal().subject(), state.sessionId(), candidates);
+        events.accept(ChatModels.ORDER_STATE, found.items().isEmpty() ? null : candidates);
         events.accept("order_selection_required", candidates);
         if (found.items().isEmpty()) return answer("没有找到符合条件的本人订单，请检查商品名称或下单日期，也可以在“我的订单”中查看。");
         return answer(
@@ -169,7 +160,7 @@ final class OrderConversation {
 
     private CustomerWorkflow.Result choose(
             ServiceFlowState state,
-            ChatMemory.OrderCandidates pending,
+            OrderCandidates pending,
             Integer index,
             boolean cancel,
             BiConsumer<String, Object> events) {
@@ -180,7 +171,7 @@ final class OrderConversation {
         return show(state, pending.items().get(index - 1).orderNo(), cancel, events);
     }
 
-    private CustomerWorkflow.Result ask(ChatMemory.OrderCandidates pending, BiConsumer<String, Object> events) {
+    private CustomerWorkflow.Result ask(OrderCandidates pending, BiConsumer<String, Object> events) {
         if (pending != null) {
             events.accept("order_selection_required", pending);
             return answer("还不能确定您指的是哪一笔，请点击订单卡片或回复对应序号。");
@@ -205,8 +196,7 @@ final class OrderConversation {
                                 state.query()),
                         state.clientRequestId())
                 : null;
-        memory.clearOrderCandidates(state.principal().subject(), state.sessionId());
-        memory.setActiveOrder(state.principal().subject(), state.sessionId(), orderNo);
+        events.accept(ChatModels.ORDER_STATE, order);
         events.accept("order", order);
         if (cancel) {
             if (!canCancel) return answer("该订单已发货或结束，不能直接取消；可以咨询退货政策。");

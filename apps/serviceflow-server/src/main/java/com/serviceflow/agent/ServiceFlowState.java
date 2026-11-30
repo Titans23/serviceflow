@@ -19,6 +19,7 @@ public final class ServiceFlowState {
     private Long selectedProductId;
     private ProductRouting productRouting;
     private ChatModels.ComparisonSelection comparisonSelection;
+    private ChatModels.ConversationContext conversation = ChatModels.ConversationContext.EMPTY;
     private boolean clearProductContext;
     private int retryCount;
 
@@ -105,6 +106,14 @@ public final class ServiceFlowState {
 
     public void comparisonSelection(ChatModels.ComparisonSelection value) {
         comparisonSelection = value;
+    }
+
+    public ChatModels.ConversationContext conversation() {
+        return conversation;
+    }
+
+    public void conversation(ChatModels.ConversationContext value) {
+        conversation = value;
     }
 
     public boolean clearProductContext() {

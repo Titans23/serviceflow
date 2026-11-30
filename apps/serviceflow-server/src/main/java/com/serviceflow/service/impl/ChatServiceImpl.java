@@ -14,6 +14,8 @@ import com.serviceflow.security.CurrentPrincipal;
 import com.serviceflow.service.AiAuditService;
 import com.serviceflow.service.ChatService;
 import com.serviceflow.service.ChatSessionService;
+import com.serviceflow.service.impl.support.ChatEventCodec;
+import com.serviceflow.service.impl.support.ChatEventCodec.RecordedEvent;
 import com.serviceflow.service.impl.support.ChatRequestStore;
 import com.serviceflow.web.sse.SseEventWriter;
 import java.util.ArrayList;
@@ -27,21 +29,13 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 @Service
 public final class ChatServiceImpl implements ChatService {
     private static final int ANSWER_CHUNK_SIZE = 28;
-    private static final Map<String, String> BUSINESS_EVENT_KEYS = Map.of(
-            "order", "order",
-            "order_selection_required", "orderCandidates",
-            "product_selection_required", "productCandidates",
-            "comparison_selection_required", "pendingComparison",
-            "product_comparison", "productComparison",
-            "action_required", "action",
-            "ticket", "ticket");
-
     private final ChatMemory memory;
     private final ChatSessionService sessions;
     private final ChatRequestStore requests;
     private final CustomerWorkflow workflow;
     private final AiGateway ai;
     private final ObjectMapper objectMapper;
+    private final ChatEventCodec eventCodec;
     private final AiAuditService audit;
     private final SseEventWriter events;
 
@@ -60,6 +54,7 @@ public final class ChatServiceImpl implements ChatService {
         this.workflow = workflow;
         this.ai = ai;
         this.objectMapper = objectMapper;
+        this.eventCodec = new ChatEventCodec(objectMapper);
         this.audit = audit;
         this.events = events;
     }
@@ -78,8 +73,8 @@ public final class ChatServiceImpl implements ChatService {
 
         String subject = principal.subject();
         String requestId = request.clientRequestId();
+        String userMetadata = eventCodec.userMetadata(request);
         String executionId;
-        boolean firstCustomerExecution = false;
         if (principal.guest()) {
             // 校验当前访客只能访问自己的 Redis 会话。
             sessions.requireGuestSession(principal, sessionId);
@@ -93,24 +88,29 @@ public final class ChatServiceImpl implements ChatService {
             }
         } else {
             // 在同一数据库事务中登记请求并保存用户消息；started=false 表示已有结果可重放。
-            ChatRequestStore.BeginResult begin = requests.begin(databaseId, requestId, request.message());
+            ChatRequestStore.BeginResult begin = requests.begin(databaseId, requestId, request.message(), userMetadata);
             if (!begin.started()) {
                 replayCustomer(emitter, begin.completed());
                 return;
             }
             executionId = begin.executionId();
-            firstCustomerExecution = begin.firstExecution();
         }
 
         long startedNanos = System.nanoTime();
         ServiceFlowState state = null;
         boolean committed = false;
         try {
-            if (firstCustomerExecution) memory.append(subject, sessionId, "USER", request.message());
+            String heads =
+                    databaseId == null ? memory.eventContext(subject, sessionId) : requests.eventContext(databaseId);
+            var context = eventCodec.context(
+                    heads,
+                    id -> databaseId == null
+                            ? memory.completedMetadata(subject, sessionId, id)
+                            : requests.completedMetadata(databaseId, id));
             Long contextProduct =
                     request.pageContext() != null && request.pageContext().productId() != null
                             ? request.pageContext().productId()
-                            : memory.activeProduct(principal.subject(), sessionId);
+                            : context.productId();
             state = new ServiceFlowState(
                     sessionId, principal, request.message(), contextProduct, request.clientRequestId());
             state.selectedProductId(request.selectedProductId());
@@ -118,36 +118,42 @@ public final class ChatServiceImpl implements ChatService {
                     request.pageContext() == null ? null : request.pageContext().orderNo());
             state.orderSelection(request.orderSelection());
             state.comparisonSelection(request.comparisonSelection());
-            Map<String, Object> businessMetadata = new java.util.LinkedHashMap<>();
-            List<WorkflowEvent> workflowEvents = new ArrayList<>();
+            state.conversation(context);
+            List<RecordedEvent> workflowEvents = new ArrayList<>();
             events.send(emitter, "progress", Map.of("message", "正在核对资料与业务状态"));
-            CustomerWorkflow.Result result = workflow.execute(state, (name, data) -> {
-                workflowEvents.add(new WorkflowEvent(name, data));
-                if ("meta".equals(name)) businessMetadata.put("meta", data);
-                String key = BUSINESS_EVENT_KEYS.get(name);
-                if (key != null) businessMetadata.put(key, data);
-                if ("product_selection_required".equals(name)
-                        && data instanceof List<?> candidates
-                        && !candidates.isEmpty()) {
-                    businessMetadata.put("productQuestion", request.message());
-                }
-            });
+            CustomerWorkflow.Result result =
+                    workflow.execute(state, (name, data) -> workflowEvents.add(new RecordedEvent(name, data)));
             boolean usesModel = state.intent() == Intent.CHAT
                     || (result.groundingContext() != null
                             && !result.groundingContext().isBlank()
                             && ai.supportsGroundedGeneration());
             String answer;
             if (usesModel) {
-                workflowEvents.forEach(event -> events.send(emitter, event.name(), event.data()));
-                answer = generateModelAnswer(state, result, request.message(), emitter, startedNanos);
+                publishWorkflow(emitter, workflowEvents);
+                answer = generateModelAnswer(databaseId, state, result, request.message(), emitter, startedNanos);
             } else {
                 answer = result.answer();
             }
+            if (state.productIds().size() == 1) {
+                workflowEvents.add(new RecordedEvent(
+                        ChatModels.PRODUCT_STATE, state.productIds().getFirst()));
+            } else if (contextProduct != null && state.clearProductContext()) {
+                workflowEvents.add(new RecordedEvent(ChatModels.PRODUCT_STATE, null));
+            }
             String messageId = UUID.randomUUID().toString();
-            businessMetadata.put("citations", result.citations());
-            businessMetadata.put("intent", state.intent().name());
-            businessMetadata.put("degraded", result.degraded());
-            String metadata = writeJson(businessMetadata);
+            JsonNode replyMetadata = eventCodec.replyMetadata(
+                    requestId,
+                    state.intent().name(),
+                    request.message(),
+                    result.citations(),
+                    result.degraded(),
+                    workflowEvents);
+            var contextUpdate = eventCodec.contextUpdate(
+                    requestId,
+                    heads,
+                    replyMetadata,
+                    request.comparisonSelection() != null || request.orderSelection() != null);
+            String metadata = eventCodec.write(replyMetadata);
             if (databaseId == null) {
                 if (!memory.completeGuestRequest(
                         subject,
@@ -155,13 +161,15 @@ public final class ChatServiceImpl implements ChatService {
                         requestId,
                         executionId,
                         request.message(),
+                        userMetadata,
                         new ChatMemory.CompletedResponse(
                                 messageId,
                                 answer,
                                 state.intent().name(),
                                 result.citations(),
                                 result.degraded(),
-                                metadata))) throw ChatRequestStore.inProgress();
+                                metadata),
+                        contextUpdate)) throw ChatRequestStore.inProgress();
             } else {
                 // 登录用户将助手消息写入 MySQL，并把 chat_request 状态改为 COMPLETED。
                 requests.complete(
@@ -171,21 +179,15 @@ public final class ChatServiceImpl implements ChatService {
                         messageId,
                         answer,
                         state.intent().name(),
-                        metadata);
+                        metadata,
+                        contextUpdate);
             }
             committed = true;
-            if (databaseId != null) memory.append(subject, sessionId, "ASSISTANT", answer);
-            // 只有提交成功的执行可以发布新的单品上下文。
-            if (state.productIds().size() == 1) {
-                memory.setActiveProduct(subject, sessionId, state.productIds().getFirst());
-            } else if (contextProduct != null && state.clearProductContext()) {
-                memory.clearActiveProduct(subject, sessionId);
-            }
             audit.success(
                     databaseId, state, request.message(), answer, result.citations(), result.degraded(), startedNanos);
             if (!usesModel) {
                 // 确定性业务结果先提交，再写正文和卡片。断线后可按原请求重放已经提交的快照。
-                workflowEvents.forEach(event -> events.send(emitter, event.name(), event.data()));
+                publishWorkflow(emitter, workflowEvents);
                 StringBuilder sent = new StringBuilder();
                 chunks(answer, ANSWER_CHUNK_SIZE).forEach(token -> appendToken(sent, emitter, token, startedNanos));
             }
@@ -200,6 +202,8 @@ public final class ChatServiceImpl implements ChatService {
                             state.intent().name(),
                             "citations",
                             result.citations(),
+                            "events",
+                            eventCodec.published(messageId, "ASSISTANT", answer, replyMetadata),
                             "replayed",
                             false));
             emitter.complete();
@@ -225,6 +229,7 @@ public final class ChatServiceImpl implements ChatService {
      * 普通聊天直接转发模型文本，可信回答先解析事实选择，再发送确定性的正文片段。
      */
     private String generateModelAnswer(
+            Long databaseId,
             ServiceFlowState state,
             CustomerWorkflow.Result result,
             String userMessage,
@@ -241,7 +246,7 @@ public final class ChatServiceImpl implements ChatService {
             StringBuilder selection = new StringBuilder();
             ai.streamAnswer(
                     com.serviceflow.ai.GroundedAnswerComposer.SYSTEM_PROMPT,
-                    productPrompt(state, userMessage, result.groundingContext()),
+                    productPrompt(databaseId, state, userMessage, result.groundingContext()),
                     selection::append);
             String grounded = com.serviceflow.ai.GroundedAnswerComposer.compose(
                     result.groundingContext(), selection.toString(), objectMapper);
@@ -257,10 +262,18 @@ public final class ChatServiceImpl implements ChatService {
         events.send(emitter, "token", token);
     }
 
-    private String productPrompt(ServiceFlowState state, String userMessage, String groundingContext) {
+    private String productPrompt(Long databaseId, ServiceFlowState state, String userMessage, String groundingContext) {
         // 最终用户提示词由最近对话、本轮问题和可信检索依据三部分组成。
-        List<Map<String, String>> history = memory.history(state.principal().subject(), state.sessionId());
+        List<Map<String, String>> history = databaseId == null
+                ? memory.history(state.principal().subject(), state.sessionId())
+                : requests.recentHistory(databaseId, state.clientRequestId());
         return com.serviceflow.ai.GroundedAnswerComposer.prompt(history, userMessage, groundingContext);
+    }
+
+    private void publishWorkflow(SseEmitter emitter, List<RecordedEvent> workflowEvents) {
+        for (var event : workflowEvents) {
+            if (!ChatEventCodec.isStateEvent(event.name())) events.send(emitter, event.name(), event.data());
+        }
     }
 
     private void replayGuest(SseEmitter emitter, ChatMemory.CompletedResponse completed) {
@@ -269,13 +282,13 @@ public final class ChatServiceImpl implements ChatService {
                 completed.messageId(),
                 completed.intent(),
                 completed.answer(),
-                readMetadata(completed.metadataJson()),
+                eventCodec.read(completed.metadataJson()),
                 completed.citations(),
                 completed.degraded());
     }
 
     private void replayCustomer(SseEmitter emitter, ChatModels.Message completed) {
-        JsonNode metadata = readMetadata(completed.metadataJson());
+        JsonNode metadata = eventCodec.read(completed.metadataJson());
         List<String> citations = new ArrayList<>();
         metadata.path("citations").forEach(value -> citations.add(value.asText()));
         replay(
@@ -286,18 +299,6 @@ public final class ChatServiceImpl implements ChatService {
                 metadata,
                 citations,
                 metadata.path("degraded").asBoolean());
-    }
-
-    private JsonNode readMetadata(String metadataJson) {
-        try {
-            if (metadataJson != null && !metadataJson.isBlank()) {
-                JsonNode metadata = objectMapper.readTree(metadataJson);
-                if (metadata != null && metadata.isObject()) return metadata;
-            }
-        } catch (com.fasterxml.jackson.core.JsonProcessingException exception) {
-            // Historical metadata can be missing or invalid. The saved text remains replayable.
-        }
-        return objectMapper.createObjectNode();
     }
 
     private void replay(
@@ -315,25 +316,26 @@ public final class ChatServiceImpl implements ChatService {
                         ? metadata.get("meta")
                         : Map.of("intent", intent, "degraded", degraded, "citations", citations));
         events.send(emitter, "token", answer);
-        BUSINESS_EVENT_KEYS.forEach((name, key) -> {
-            if (metadata.hasNonNull(key)) events.send(emitter, name, metadata.get(key));
-        });
+        var published = eventCodec.published(messageId, "ASSISTANT", answer, metadata);
+        published.stream()
+                .filter(event -> "card".equals(event.type()))
+                .forEach(event -> events.send(emitter, event.name(), event.data()));
         events.send(
                 emitter,
                 "done",
-                Map.of("messageId", messageId, "intent", intent, "citations", citations, "replayed", true));
+                Map.of(
+                        "messageId",
+                        messageId,
+                        "intent",
+                        intent,
+                        "citations",
+                        citations,
+                        "events",
+                        published,
+                        "replayed",
+                        true));
         emitter.complete();
     }
-
-    private String writeJson(Object value) {
-        try {
-            return objectMapper.writeValueAsString(value);
-        } catch (Exception exception) {
-            throw new IllegalStateException("Cannot serialize chat metadata", exception);
-        }
-    }
-
-    private record WorkflowEvent(String name, Object data) {}
 
     private List<String> chunks(String value, int size) {
         List<String> result = new ArrayList<>();

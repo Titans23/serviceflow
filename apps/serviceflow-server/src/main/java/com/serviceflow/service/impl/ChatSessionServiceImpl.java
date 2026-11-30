@@ -2,14 +2,18 @@ package com.serviceflow.service.impl;
 
 import static org.springframework.http.HttpStatus.NOT_FOUND;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.serviceflow.infrastructure.redis.ChatMemory;
 import com.serviceflow.mapper.ChatMapper;
 import com.serviceflow.model.ChatModels;
 import com.serviceflow.security.CurrentPrincipal;
 import com.serviceflow.service.ChatSessionService;
+import com.serviceflow.service.impl.support.ChatEventCodec;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.IntStream;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -20,10 +24,12 @@ public final class ChatSessionServiceImpl implements ChatSessionService {
 
     private final ChatMapper chats;
     private final ChatMemory memory;
+    private final ChatEventCodec eventCodec;
 
-    public ChatSessionServiceImpl(ChatMapper chats, ChatMemory memory) {
+    public ChatSessionServiceImpl(ChatMapper chats, ChatMemory memory, ObjectMapper mapper) {
         this.chats = chats;
         this.memory = memory;
+        this.eventCodec = new ChatEventCodec(mapper);
     }
 
     @Override
@@ -62,18 +68,31 @@ public final class ChatSessionServiceImpl implements ChatSessionService {
     @Override
     public List<ChatModels.Message> messages(CurrentPrincipal principal, String sessionId) {
         if (!principal.guest()) {
-            return chats.messages(requireCustomerSession(principal, sessionId));
+            return chats.messages(requireCustomerSession(principal, sessionId)).stream()
+                    .map(eventCodec::forHistory)
+                    .toList();
         }
         requireGuestSession(principal, sessionId);
         Instant now = Instant.now();
-        return memory.history(principal.subject(), sessionId).stream()
-                .map(item -> new ChatModels.Message(
-                        UUID.randomUUID().toString(),
-                        item.get("role"),
-                        item.get("content"),
-                        null,
-                        item.getOrDefault("metadataJson", "{}"),
-                        now))
+        var history = memory.history(principal.subject(), sessionId);
+        return IntStream.range(0, history.size())
+                .mapToObj(index -> {
+                    var item = history.get(index);
+                    String publicId = item.get("publicId");
+                    if (publicId == null) {
+                        String legacy = sessionId + ":" + index + ":" + item.get("content");
+                        publicId = UUID.nameUUIDFromBytes(legacy.getBytes(StandardCharsets.UTF_8))
+                                .toString();
+                    }
+                    return new ChatModels.Message(
+                            publicId,
+                            item.get("role"),
+                            item.get("content"),
+                            item.get("intent"),
+                            item.getOrDefault("metadataJson", "{}"),
+                            item.containsKey("createdAt") ? Instant.parse(item.get("createdAt")) : now);
+                })
+                .map(eventCodec::forHistory)
                 .toList();
     }
 

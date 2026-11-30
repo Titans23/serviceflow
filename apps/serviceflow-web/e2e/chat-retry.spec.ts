@@ -75,6 +75,7 @@ test('early EOF and in-progress retry keep the same bubble, payload and cards', 
 test('model failure can retry a comparison selection in the same bubble', async ({ page }) => {
   const pending = {
     comparisonId: 'comparison-1',
+    revision: 'comparison-rev-1',
     targets: [
       { label: '手机 A', confirmed: { id: 1, name: '手机 A', sku: 'A-01' }, candidates: [] },
       { label: '手机 B', confirmed: { id: 2, name: '手机 B', sku: 'B-01' }, candidates: [] },
@@ -87,22 +88,56 @@ test('model failure can retry a comparison selection in the same bubble', async 
     const body =
       submitted.length === 1
         ? event('error', { code: 'MODEL_UNAVAILABLE', message: '模型暂时不可用', retryable: true })
-        : event('token', '已恢复回复') + event('done', { messageId: 'comparison-recovered' })
+        : event('done', {
+            messageId: 'comparison-recovered',
+            events: [
+              {
+                eventId: 'comparison-recovered:0',
+                type: 'message',
+                name: 'ASSISTANT',
+                data: '已恢复回复',
+              },
+            ],
+          })
     return route.fulfill({ contentType: 'text/event-stream', body })
   })
   await openChat(page, [
     {
       role: 'ASSISTANT',
+      publicId: 'comparison-message',
       content: '请选择第三款',
-      metadataJson: JSON.stringify({ pendingComparison: pending }),
+      metadataJson: JSON.stringify({
+        events: [
+          {
+            eventId: 'comparison-message:0',
+            type: 'message',
+            name: 'ASSISTANT',
+            data: '请选择第三款',
+          },
+          {
+            eventId: 'comparison-message:1',
+            type: 'card',
+            name: 'comparison_selection_required',
+            data: pending,
+          },
+        ],
+      }),
     },
   ])
   await page.getByRole('button', { name: '手机 C（C-01）' }).click()
   await expect(page.getByText('模型暂时不可用', { exact: false })).toBeVisible()
   await page.getByRole('button', { name: '重试本轮' }).click()
   await expect(page.getByText('已恢复回复')).toBeVisible()
+  await expect(page.locator('[data-event-id="comparison-recovered:0"]')).toBeVisible()
+  await expect(page.locator('[data-source-card-id="comparison-message:1"]')).toBeVisible()
   expect(submitted[0]).toMatchObject({
-    comparisonSelection: { comparisonId: 'comparison-1', targetIndex: 2, productId: 3 },
+    comparisonSelection: {
+      comparisonId: 'comparison-1',
+      revision: 'comparison-rev-1',
+      targetIndex: 2,
+      productId: 3,
+    },
+    sourceCardEventId: 'comparison-message:1',
   })
   expect(submitted[1]).toEqual(submitted[0])
   await expect(page.locator('.message.USER')).toHaveCount(1)

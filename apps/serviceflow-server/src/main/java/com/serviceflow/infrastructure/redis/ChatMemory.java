@@ -3,12 +3,15 @@ package com.serviceflow.infrastructure.redis;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.serviceflow.exception.ServiceFlowException;
 import com.serviceflow.model.ChatModels;
-import com.serviceflow.model.OrderModels;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -32,10 +35,12 @@ public final class ChatMemory {
     private static final DefaultRedisScript<Long> COMPLETE_REQUEST = new DefaultRedisScript<>(
             """
             if redis.call('GET', KEYS[1]) ~= ARGV[1] or redis.call('EXISTS', KEYS[4]) == 0 then return 0 end
+            if ARGV[7] == '1' and (redis.call('GET', KEYS[5]) or '') ~= ARGV[8] then return -1 end
             redis.call('RPUSH', KEYS[3], ARGV[3], ARGV[4])
             redis.call('LTRIM', KEYS[3], -tonumber(ARGV[6]), -1)
             redis.call('PEXPIRE', KEYS[3], ARGV[5])
             redis.call('SET', KEYS[2], ARGV[2], 'PX', ARGV[5])
+            if ARGV[9] ~= '' then redis.call('SET', KEYS[5], ARGV[9], 'PX', ARGV[5]) end
             redis.call('DEL', KEYS[1])
             return 1
             """,
@@ -44,13 +49,6 @@ public final class ChatMemory {
             """
             if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
             return redis.call('DEL', KEYS[1])
-            """,
-            Long.class);
-    private static final DefaultRedisScript<Long> UPDATE_COMPARISON = new DefaultRedisScript<>(
-            """
-            if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
-            redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
-            return 1
             """,
             Long.class);
 
@@ -76,12 +74,7 @@ public final class ChatMemory {
     }
 
     public void deleteGuestSession(String subject, String id) {
-        redis.delete(List.of(
-                sessionKey(subject, id),
-                memoryKey(subject, id),
-                activeOrderKey(subject, id),
-                activeProductKey(subject, id),
-                pendingComparisonKey(subject, id)));
+        redis.delete(List.of(sessionKey(subject, id), memoryKey(subject, id), eventContextKey(subject, id)));
         redis.opsForZSet().remove(sessionIndexKey(subject), id);
     }
 
@@ -114,10 +107,35 @@ public final class ChatMemory {
 
     public List<Map<String, String>> history(String subject, String sessionId) {
         List<String> values = redis.opsForList().range(memoryKey(subject, sessionId), 0, -1);
-        if (values == null) {
-            return List.of();
+        if (values == null || values.isEmpty()) return List.of();
+        var entries = values.stream().map(this::deserializeMessage).toList();
+        var keys = entries.stream()
+                .filter(entry -> entry.containsKey("completedRequestId"))
+                .map(entry -> completedKey(subject, sessionId, entry.get("completedRequestId")))
+                .toList();
+        if (keys.isEmpty()) return entries;
+
+        // History and same-request replay read the same completed response.
+        var responses = redis.opsForValue().multiGet(keys).iterator();
+        List<Map<String, String>> messages = new ArrayList<>();
+        for (var entry : entries) {
+            if (!entry.containsKey("completedRequestId")) {
+                messages.add(entry);
+                continue;
+            }
+            String json = responses.next();
+            if (json == null) continue;
+            CompletedResponse response = readCompleted(json);
+            var message = new LinkedHashMap<String, String>();
+            message.put("publicId", response.messageId());
+            message.put("createdAt", entry.get("createdAt"));
+            message.put("role", "ASSISTANT");
+            message.put("content", response.answer());
+            message.put("intent", response.intent());
+            message.put("metadataJson", response.metadataJson());
+            messages.add(message);
         }
-        return values.stream().map(this::deserializeMessage).toList();
+        return messages;
     }
 
     public GuestRequest claimGuestRequest(
@@ -131,11 +149,7 @@ public final class ChatMemory {
                 executionId, Long.toString(REQUEST_LOCK_TTL.toMillis()));
         if ("CLAIMED".equals(result)) return new GuestRequest(true, null);
         if ("IN_PROGRESS".equals(result)) return new GuestRequest(false, null);
-        try {
-            return new GuestRequest(false, objectMapper.readValue(result, CompletedResponse.class));
-        } catch (Exception exception) {
-            throw new IllegalStateException("Cannot read completed response", exception);
-        }
+        return new GuestRequest(false, readCompleted(result));
     }
 
     public boolean completeGuestRequest(
@@ -145,24 +159,69 @@ public final class ChatMemory {
             String executionId,
             String userMessage,
             CompletedResponse response) {
+        return completeGuestRequest(
+                subject, sessionId, clientRequestId, executionId, userMessage, "{}", response, null);
+    }
+
+    public boolean completeGuestRequest(
+            String subject,
+            String sessionId,
+            String clientRequestId,
+            String executionId,
+            String userMessage,
+            String userMetadata,
+            CompletedResponse response,
+            ChatModels.ContextUpdate context) {
         try {
             // 仅提交成功时写入这一轮的两条历史，避免失败重试留下重复的访客提问。
-            return Long.valueOf(1)
-                    .equals(redis.execute(
-                            COMPLETE_REQUEST,
-                            List.of(
-                                    requestKey(subject, sessionId, clientRequestId),
-                                            completedKey(subject, sessionId, clientRequestId),
-                                    memoryKey(subject, sessionId), sessionKey(subject, sessionId)),
-                            executionId,
-                            objectMapper.writeValueAsString(response),
-                            messageJson("USER", userMessage, null),
-                            messageJson("ASSISTANT", response.answer(), response.metadataJson()),
-                            Long.toString(SESSION_TTL.toMillis()),
-                            Integer.toString(MAX_HISTORY_SIZE)));
+            String createdAt = Instant.now().toString();
+            String user = objectMapper.writeValueAsString(Map.of(
+                    "publicId", UUID.randomUUID().toString(),
+                    "createdAt", createdAt,
+                    "role", "USER",
+                    "content", userMessage,
+                    "metadataJson", userMetadata));
+            String assistant = objectMapper.writeValueAsString(
+                    Map.of("completedRequestId", clientRequestId, "createdAt", createdAt));
+            Long result = redis.execute(
+                    COMPLETE_REQUEST,
+                    List.of(
+                            requestKey(subject, sessionId, clientRequestId),
+                            completedKey(subject, sessionId, clientRequestId),
+                            memoryKey(subject, sessionId),
+                            sessionKey(subject, sessionId),
+                            eventContextKey(subject, sessionId)),
+                    executionId,
+                    objectMapper.writeValueAsString(response),
+                    user,
+                    assistant,
+                    Long.toString(SESSION_TTL.toMillis()),
+                    Integer.toString(MAX_HISTORY_SIZE),
+                    context == null ? "0" : "1",
+                    context == null ? "" : Objects.toString(context.expected(), ""),
+                    context == null ? "" : Objects.toString(context.next(), ""));
+            if (Long.valueOf(-1).equals(result)) throw ServiceFlowException.conversationChanged();
+            return Long.valueOf(1).equals(result);
         } catch (JsonProcessingException exception) {
             throw new IllegalStateException("Cannot encode completed response", exception);
         }
+    }
+
+    private CompletedResponse readCompleted(String json) {
+        try {
+            return objectMapper.readValue(json, CompletedResponse.class);
+        } catch (JsonProcessingException exception) {
+            throw new IllegalStateException("Cannot read completed response", exception);
+        }
+    }
+
+    public String eventContext(String subject, String sessionId) {
+        return redis.opsForValue().get(eventContextKey(subject, sessionId));
+    }
+
+    public String completedMetadata(String subject, String sessionId, String requestId) {
+        String json = redis.opsForValue().get(completedKey(subject, sessionId, requestId));
+        return json == null ? null : readCompleted(json).metadataJson();
     }
 
     public void releaseGuestRequest(String subject, String sessionId, String clientRequestId, String executionId) {
@@ -174,113 +233,6 @@ public final class ChatMemory {
                 metadataJson == null
                         ? Map.of("role", role, "content", content)
                         : Map.of("role", role, "content", content, "metadataJson", metadataJson));
-    }
-
-    public void setActiveOrder(String subject, String sessionId, String orderNo) {
-        redis.opsForValue().set(activeOrderKey(subject, sessionId), orderNo, SESSION_TTL);
-    }
-
-    public String activeOrder(String subject, String sessionId) {
-        return redis.opsForValue().get(activeOrderKey(subject, sessionId));
-    }
-
-    public void clearActiveOrder(String subject, String sessionId) {
-        redis.delete(activeOrderKey(subject, sessionId));
-    }
-
-    public void putOrderCandidates(String subject, String sessionId, OrderCandidates candidates) {
-        try {
-            redis.opsForValue()
-                    .set(
-                            orderCandidatesKey(subject, sessionId),
-                            objectMapper.writeValueAsString(candidates),
-                            SESSION_TTL);
-        } catch (Exception exception) {
-            throw new IllegalStateException("Cannot save order candidates", exception);
-        }
-    }
-
-    public OrderCandidates orderCandidates(String subject, String sessionId) {
-        String value = redis.opsForValue().get(orderCandidatesKey(subject, sessionId));
-        if (value == null) return null;
-        try {
-            return objectMapper.readValue(value, OrderCandidates.class);
-        } catch (Exception exception) {
-            throw new IllegalStateException("Cannot read order candidates", exception);
-        }
-    }
-
-    public void clearOrderCandidates(String subject, String sessionId) {
-        redis.delete(orderCandidatesKey(subject, sessionId));
-    }
-
-    private String orderCandidatesKey(String subject, String sessionId) {
-        return "chat:order-candidates:" + subject + ':' + sessionId;
-    }
-
-    public record OrderCandidates(
-            String queryId, List<OrderModels.Summary> items, boolean hasMore, boolean cancellation) {}
-
-    public void setActiveProduct(String subject, String sessionId, long productId) {
-        redis.opsForValue().set(activeProductKey(subject, sessionId), Long.toString(productId), SESSION_TTL);
-    }
-
-    public Long activeProduct(String subject, String sessionId) {
-        String value = redis.opsForValue().get(activeProductKey(subject, sessionId));
-        if (value == null) {
-            return null;
-        }
-        try {
-            return Long.valueOf(value);
-        } catch (NumberFormatException exception) {
-            redis.delete(activeProductKey(subject, sessionId));
-            return null;
-        }
-    }
-
-    public void clearActiveProduct(String subject, String sessionId) {
-        redis.delete(activeProductKey(subject, sessionId));
-    }
-
-    public ChatModels.PendingComparison pendingComparison(String subject, String sessionId) {
-        String value = redis.opsForValue().get(pendingComparisonKey(subject, sessionId));
-        if (value == null) return null;
-        try {
-            return objectMapper.readValue(value, ChatModels.PendingComparison.class);
-        } catch (JsonProcessingException exception) {
-            throw new IllegalStateException("Cannot read pending comparison", exception);
-        }
-    }
-
-    public void putPendingComparison(String subject, String sessionId, ChatModels.PendingComparison comparison) {
-        redis.opsForValue().set(pendingComparisonKey(subject, sessionId), comparisonJson(comparison), SESSION_TTL);
-    }
-
-    public void clearPendingComparison(String subject, String sessionId) {
-        redis.delete(pendingComparisonKey(subject, sessionId));
-    }
-
-    public boolean updatePendingComparison(
-            String subject,
-            String sessionId,
-            ChatModels.PendingComparison expected,
-            ChatModels.PendingComparison updated) {
-        // Lua 原子校验旧快照、写入新快照并刷新有效期，避免并发补充覆盖彼此，也避免恢复已过期的比较。
-        return Long.valueOf(1)
-                .equals(redis.execute(
-                        UPDATE_COMPARISON,
-                        List.of(pendingComparisonKey(subject, sessionId)),
-                        comparisonJson(expected),
-                        comparisonJson(updated),
-                        Long.toString(SESSION_TTL.toMillis())));
-    }
-
-    private String comparisonJson(ChatModels.PendingComparison comparison) {
-        try {
-            return objectMapper.writeValueAsString(comparison);
-        } catch (JsonProcessingException exception) {
-            throw new IllegalStateException("Cannot encode pending comparison", exception);
-        }
     }
 
     private Map<String, String> deserializeMessage(String value) {
@@ -311,16 +263,8 @@ public final class ChatMemory {
         return "chat:request:" + subject + ':' + sessionId + ':' + clientRequestId;
     }
 
-    private String activeOrderKey(String subject, String sessionId) {
-        return "chat:order:" + subject + ':' + sessionId;
-    }
-
-    private String activeProductKey(String subject, String sessionId) {
-        return "chat:product:" + subject + ':' + sessionId;
-    }
-
-    private String pendingComparisonKey(String subject, String sessionId) {
-        return "chat:comparison:" + subject + ':' + sessionId;
+    private String eventContextKey(String subject, String sessionId) {
+        return "chat:event-context:" + subject + ':' + sessionId;
     }
 
     public record GuestRequest(boolean started, CompletedResponse completed) {}

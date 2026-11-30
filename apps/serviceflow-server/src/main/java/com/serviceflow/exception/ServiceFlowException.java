@@ -14,6 +14,10 @@ public final class ServiceFlowException extends RuntimeException {
         this.retryable = retryable;
     }
 
+    public static ServiceFlowException conversationChanged() {
+        return new ServiceFlowException(HttpStatus.CONFLICT, ErrorCode.CONFLICT, "会话选项已更新，重试可读取当前选项。", true);
+    }
+
     public HttpStatus status() {
         return status;
     }

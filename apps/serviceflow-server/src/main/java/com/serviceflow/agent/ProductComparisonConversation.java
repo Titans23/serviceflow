@@ -2,7 +2,7 @@ package com.serviceflow.agent;
 
 import com.serviceflow.ai.AiGateway.ProductReference;
 import com.serviceflow.ai.AiGateway.ProductTarget;
-import com.serviceflow.infrastructure.redis.ChatMemory;
+import com.serviceflow.model.ChatModels;
 import com.serviceflow.model.ChatModels.ComparisonProduct;
 import com.serviceflow.model.ChatModels.ComparisonTarget;
 import com.serviceflow.model.ChatModels.PendingComparison;
@@ -22,12 +22,10 @@ import org.springframework.web.server.ResponseStatusException;
 final class ProductComparisonConversation {
     private final ProductService products;
     private final ProductReferenceResolver references;
-    private final ChatMemory memory;
 
-    ProductComparisonConversation(ProductService products, ProductReferenceResolver references, ChatMemory memory) {
+    ProductComparisonConversation(ProductService products, ProductReferenceResolver references) {
         this.products = products;
         this.references = references;
-        this.memory = memory;
     }
 
     CustomerWorkflow.Result start(
@@ -38,7 +36,7 @@ final class ProductComparisonConversation {
             BiConsumer<String, Object> events) {
         if (targets.size() > ProductModels.MAX_CHAT_COMPARISON || expected > ProductModels.MAX_CHAT_COMPARISON) {
             // A new comparison invalidates any preceding card, even when the new request exceeds the limit.
-            memory.clearPendingComparison(state.principal().subject(), state.sessionId());
+            events.accept(ChatModels.COMPARISON_STATE, null);
             return answer("一次最多比较 10 款商品，请缩小比较范围。");
         }
         List<TargetMatch> resolved;
@@ -70,18 +68,22 @@ final class ProductComparisonConversation {
         while (items.size() < Math.max(2, expected)) {
             items.add(new ComparisonTarget("第 " + (items.size() + 1) + " 款商品", null, List.of()));
         }
-        var comparison = new PendingComparison(UUID.randomUUID().toString(), List.copyOf(items));
-        memory.putPendingComparison(state.principal().subject(), state.sessionId(), comparison);
+        var comparison = new PendingComparison(
+                UUID.randomUUID().toString(),
+                List.copyOf(items),
+                UUID.randomUUID().toString());
+        events.accept(ChatModels.COMPARISON_STATE, comparison);
         return finishOrAsk(comparison, false, degraded, events);
     }
 
     CustomerWorkflow.Result continueComparison(ServiceFlowState state, BiConsumer<String, Object> events) {
-        String subject = state.principal().subject();
-        String sessionId = state.sessionId();
         var selection = state.comparisonSelection();
-        var comparison = memory.pendingComparison(subject, sessionId);
+        var comparison = state.conversation().comparison();
         if (comparison == null || !comparison.comparisonId().equals(selection.comparisonId())) {
             return answer("这个比较已过期或已被新的比较替换，请重新发起。");
+        }
+        if (selection.revision() != null && !selection.revision().equals(comparison.revision())) {
+            return ask(comparison, "比较选项已更新，请根据最新清单操作。", false, events);
         }
         Integer index = selection.targetIndex();
         Long selectedId = selection.productId();
@@ -104,7 +106,7 @@ final class ProductComparisonConversation {
             return ask(comparison, "这一项已跳过，请选择其他待确认的商品。", false, events);
         }
         if (previous.confirmed() != null) {
-            // 补充可能已写入 Redis，回复还未提交。同一目标重试时使用已有清单。
+            // 重复选择相同商品时，按已提交的清单返回结果。
             if (!skip
                     && (selectedId != null
                             ? previous.confirmed().id() == selectedId
@@ -149,14 +151,9 @@ final class ProductComparisonConversation {
         }
         var items = new ArrayList<>(comparison.targets());
         items.set(index, match.target());
-        var updated = new PendingComparison(comparison.comparisonId(), List.copyOf(items));
-        if (!memory.updatePendingComparison(subject, sessionId, comparison, updated)) {
-            // 有并发更新时，以 Redis 里的最新清单为准，避免把旧卡片上的选择套到新状态上。
-            var latest = memory.pendingComparison(subject, sessionId);
-            return latest != null && latest.comparisonId().equals(comparison.comparisonId())
-                    ? ask(latest, "比较选项已更新，请根据最新清单操作。", false, events)
-                    : answer("这个比较已过期或已被新的比较替换，请重新发起。");
-        }
+        var updated = new PendingComparison(
+                comparison.comparisonId(), List.copyOf(items), UUID.randomUUID().toString());
+        events.accept(ChatModels.COMPARISON_STATE, updated);
         return finishOrAsk(updated, false, match.degraded(), events);
     }
 
