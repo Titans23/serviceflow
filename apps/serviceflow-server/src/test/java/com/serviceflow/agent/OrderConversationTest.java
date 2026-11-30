@@ -31,7 +31,8 @@ class OrderConversationTest {
     private final AiGateway ai = mock(AiGateway.class);
     private final OrderService orders = mock(OrderService.class);
     private final ActionDecisionService actions = mock(ActionDecisionService.class);
-    private final OrderConversation conversation = new OrderConversation(ai, orders, actions);
+    private final ProductReferenceResolver products = mock(ProductReferenceResolver.class);
+    private final OrderConversation conversation = new OrderConversation(ai, orders, actions, products);
     private final AtomicReference<OrderCandidates> pending = new AtomicReference<>();
     private final AtomicReference<String> active = new AtomicReference<>();
     private final List<Map.Entry<String, Object>> events = new ArrayList<>();
@@ -199,7 +200,7 @@ class OrderConversationTest {
 
     @Test
     void modelFailureFallsBackToGroundedFiltersAndKeepsCancellationPending() {
-        when(ai.requestOrderTool(anyString(), any(), anyBoolean(), anyList()))
+        when(ai.requestOrderTool(anyString(), any(), anyBoolean(), anyList(), anyString(), anyBoolean()))
                 .thenThrow(new IllegalStateException("unavailable"));
         when(orders.search(eq(7L), any(), isNull(), eq(10)))
                 .thenReturn(new OrderModels.Page(List.of(summary(FIRST), summary(SECOND)), null));
@@ -235,7 +236,8 @@ class OrderConversationTest {
     }
 
     private void plan(OrderCommand command) {
-        when(ai.requestOrderTool(anyString(), any(), anyBoolean(), anyList())).thenReturn(Optional.of(command));
+        when(ai.requestOrderTool(anyString(), any(), anyBoolean(), anyList(), anyString(), anyBoolean()))
+                .thenReturn(Optional.of(command));
     }
 
     @org.junit.jupiter.params.ParameterizedTest
@@ -257,6 +259,48 @@ class OrderConversationTest {
             assertThat(OrderConversation.isExactLookup(query)).isFalse();
             assertThat(OrderConversation.isCurrentLookup(query)).isFalse();
         }
+    }
+
+    @Test
+    void readsSeveralCandidatePositionsInOrderWithoutAConfirmationAction() {
+        String third = "SF202611030003";
+        pending.set(
+                new OrderCandidates("latest", List.of(summary(FIRST), summary(SECOND), summary(third)), false, true));
+        plan(new OrderCommand.ReadCandidates(List.of(3, 1)));
+        assertThat(run(state("请看第三单和第一单的物流")).answer()).contains("2 笔");
+        var batch = (List<?>) events.stream()
+                .filter(event -> event.getKey().equals("orders"))
+                .findFirst()
+                .orElseThrow()
+                .getValue();
+        assertThat(batch)
+                .extracting(order -> ((OrderModels.OrderView) order).orderNo())
+                .containsExactly(third, FIRST);
+        verify(orders).get(third, 7L);
+        verify(orders).get(FIRST, 7L);
+        verify(orders, never()).get(SECOND, 7L);
+        verifyNoInteractions(actions);
+    }
+
+    @Test
+    void searchesTheVerifiedCollectionWithTheServerCalculatedMonth() {
+        LocalDate today = LocalDate.of(2026, 1, 2);
+        var filters = new OrderModels.Search(null, null, null, null).duringPreviousMonth(today);
+        plan(new OrderCommand.Search(filters, List.of(), true));
+        var state = state("这两款里我上个月买过哪款");
+        var confirmed = new ChatModels.ComparisonProduct(5L, "无线耳机", "SKU");
+        var comparison = new ChatModels.PendingComparison(
+                "latest",
+                List.of(
+                        new ChatModels.ComparisonTarget("无线耳机", confirmed, List.of()),
+                        new ChatModels.ComparisonTarget("待确认规格", null, List.of())));
+        state.conversation(new ChatModels.ConversationContext(null, null, null, comparison));
+        when(orders.search(eq(7L), eq(filters.withProducts(List.of(5L))), isNull(), eq(10)))
+                .thenReturn(new OrderModels.Page(List.of(summary(FIRST)), null));
+        assertThat(conversation.respond(state, (name, value) -> {}).answer()).contains("匹配的商品有无线耳机");
+        assertThat(filters.from()).isEqualTo(LocalDate.of(2025, 12, 1));
+        assertThat(filters.to()).isEqualTo(LocalDate.of(2025, 12, 31));
+        verifyNoInteractions(actions);
     }
 
     private ServiceFlowState state(String query) {

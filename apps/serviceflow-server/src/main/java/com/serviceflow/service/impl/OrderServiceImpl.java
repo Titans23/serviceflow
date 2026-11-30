@@ -42,6 +42,9 @@ public class OrderServiceImpl implements OrderService {
                 || size > 50
                 || (keyword != null && keyword.length() > 80)
                 || (orderNo != null && orderNo.length() > 64)
+                || (query.productIds() != null
+                        && (query.productIds().size() > 10
+                                || query.productIds().stream().anyMatch(id -> id == null || id <= 0)))
                 || (status != null && !OrderModels.STATUSES.contains(status))
                 || (query.from() != null && query.to() != null && query.from().isAfter(query.to()))
                 || (query.from() != null
@@ -71,7 +74,8 @@ public class OrderServiceImpl implements OrderService {
                         : query.to().plusDays(1).atStartOfDay(ORDER_ZONE).toInstant(),
                 boundary,
                 size + 1,
-                orderNo);
+                orderNo,
+                query.productIds());
         List<OrderModels.Order> visible = rows.stream().limit(size).toList();
         if (visible.isEmpty()) return new OrderModels.Page(List.of(), null);
         Map<Long, List<OrderModels.Item>> items =

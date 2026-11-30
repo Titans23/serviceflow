@@ -7,6 +7,8 @@ import static org.springframework.http.HttpStatus.OK;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.serviceflow.ai.AiGateway;
+import com.serviceflow.ai.DemoAiGateway;
 import com.serviceflow.exception.ServiceFlowException;
 import com.serviceflow.infrastructure.redis.ChatMemory;
 import com.serviceflow.mapper.OrderMapper;
@@ -18,7 +20,11 @@ import com.serviceflow.service.ChatSessionService;
 import com.serviceflow.service.OrderService;
 import com.serviceflow.service.RefundService;
 import com.serviceflow.service.impl.support.ChatRequestStore;
+import com.serviceflow.service.impl.support.ConversationMemory;
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import org.junit.jupiter.api.Test;
@@ -317,6 +323,113 @@ class ServiceFlowIntegrationIT {
                 .matcher(stream);
         assertThat(done.find()).as("SSE completion event").isTrue();
         return mapper.readTree(done.group(1));
+    }
+
+    @Test
+    void summariesAdvanceOnlyAfterSuccessfulCompressionOfCompletedTurns(
+            @Autowired ChatSessionService sessions,
+            @Autowired ChatRequestStore requests,
+            @Autowired ChatMemory guests,
+            @Autowired ObjectMapper mapper)
+            throws Exception {
+        var owner = chatPrincipal(false);
+        String session = sessions.create(owner, "滚动摘要").publicId();
+        long databaseId = sessions.requireCustomerSession(owner, session);
+        List<String> completedIds = new ArrayList<>();
+        for (int round = 1; round <= 12; round++) {
+            String request = UUID.randomUUID().toString();
+            var execution = requests.begin(databaseId, request, "完整轮次 " + round + "。");
+            String reply = UUID.randomUUID().toString();
+            completedIds.add(reply);
+            requests.complete(databaseId, request, execution.executionId(), reply, "已经核对。", "CHAT", "{}");
+        }
+        requests.begin(databaseId, UUID.randomUUID().toString(), "另一轮尚未提交");
+        String current = UUID.randomUUID().toString();
+        requests.begin(databaseId, current, "本轮新问题");
+
+        var ai = org.mockito.Mockito.mock(AiGateway.class);
+        org.mockito.Mockito.when(ai.summarizeConversation(
+                        org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyList()))
+                .thenThrow(new IllegalStateException("controlled summary failure"))
+                .thenAnswer(call -> {
+                    List<String> older = call.getArgument(1);
+                    assertThat(older).hasSize(6);
+                    assertThat(older.getFirst()).contains("完整轮次 1。");
+                    assertThat(older.getLast()).contains("完整轮次 6。");
+                    return Optional.of("旧需求是先选一款手机。");
+                });
+        var memory = new ConversationMemory(guests, requests, ai, mapper);
+        assertThat(memory.promptContext(databaseId, owner.subject(), session, current))
+                .contains("完整轮次 12。")
+                .doesNotContain("另一轮尚未提交", "本轮新问题", "完整轮次 1。");
+        assertThat(requests.conversationSummary(databaseId, current)).isNull();
+        String prompt = memory.promptContext(databaseId, owner.subject(), session, current);
+        assertThat(prompt)
+                .contains("旧需求是先选一款手机。", "完整轮次 7。", "完整轮次 12。")
+                .doesNotContain("用户：完整轮次 6。", "另一轮尚未提交", "本轮新问题");
+        var summary = mapper.readTree(requests.conversationSummary(databaseId, current));
+        assertThat(summary.path("coveredThroughEventId").asText()).isEqualTo(completedIds.get(5) + ":0");
+        assertThat(memory.promptContext(databaseId, owner.subject(), session, current))
+                .isEqualTo(prompt);
+        org.mockito.Mockito.verify(ai, org.mockito.Mockito.times(2))
+                .summarizeConversation(
+                        org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyList());
+    }
+
+    @Test
+    void guestSummaryKeepsTheFullEventHistoryUntilTheSessionExpires(
+            @Autowired ChatMemory guests, @Autowired ChatRequestStore requests, @Autowired ObjectMapper mapper) {
+        String subject = UUID.randomUUID().toString();
+        String session = guests.createGuestSession(subject, "访客摘要");
+        for (int round = 1; round <= 12; round++) {
+            String request = UUID.randomUUID().toString();
+            guests.claimGuestRequest(subject, session, request, "owner");
+            var reply = new ChatMemory.CompletedResponse("reply-" + round, "已回复", "CHAT", List.of(), false, "{}");
+            assertThat(guests.completeGuestRequest(subject, session, request, "owner", "访客轮次 " + round, reply))
+                    .isTrue();
+        }
+        var memory = new ConversationMemory(guests, requests, new DemoAiGateway(), mapper);
+        assertThat(memory.promptContext(null, subject, session, "incoming")).contains("会话摘要", "访客轮次 12");
+        assertThat(guests.conversationSummary(subject, session)).contains("reply-6:0");
+        assertThat(guests.history(subject, session)).hasSize(24);
+        guests.deleteGuestSession(subject, session);
+        assertThat(guests.conversationSummary(subject, session)).isNull();
+    }
+
+    @Test
+    void lastCalendarMonthAndProductFiltersOnlyReadMatchingOwnedOrders(
+            @Autowired com.serviceflow.security.JwtService jwt) {
+        var owner = chatPrincipal(false);
+        var other = chatPrincipal(false);
+        var thisMonth =
+                java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).withDayOfMonth(1);
+        var lastMonth = thisMonth.minusMonths(1);
+        long first = searchOrder(owner.customerId(), "PAID", lastMonth.plusDays(2) + " 00:00:00");
+        long second = searchOrder(owner.customerId(), "PAID", lastMonth.plusDays(3) + " 00:00:00");
+        jdbc.update("DELETE FROM order_item WHERE order_id=? AND product_id=1", second);
+        long next = searchOrder(owner.customerId(), "PAID", thisMonth.minusDays(1) + " 16:00:00");
+        long foreign = searchOrder(other.customerId(), "PAID", lastMonth.plusDays(4) + " 00:00:00");
+        List<String> numbers = List.of(first, second, next, foreign).stream()
+                .map(id -> jdbc.queryForObject("SELECT order_no FROM customer_order WHERE id=?", String.class, id))
+                .toList();
+        var filters = new OrderModels.Search(null, null, null, null)
+                .duringPreviousMonth(thisMonth)
+                .withProducts(List.of(1L));
+        assertThat(orders.search(owner.customerId(), filters, null, 10).items())
+                .extracting(OrderModels.Summary::orderNo)
+                .containsExactly(numbers.getFirst());
+        var headers = new HttpHeaders();
+        headers.setBearerAuth(jwt.issueUser(new com.serviceflow.model.AuthModels.User(
+                        127, "month-context", "", "CUSTOMER", owner.customerId(), true))
+                .accessToken());
+        var session = http.postForObject("/chat/sessions", new HttpEntity<>(headers), ChatModels.Session.class);
+        var query = new ChatModels.MessageRequest("上个月我买了什么", UUID.randomUUID().toString(), null);
+        assertThat(http.postForObject(
+                        "/chat/sessions/" + session.publicId() + "/messages/stream",
+                        new HttpEntity<>(query, headers),
+                        String.class))
+                .contains("order_selection_required", numbers.get(0), numbers.get(1))
+                .doesNotContain("action_required", numbers.get(2), numbers.get(3));
     }
 
     @Test

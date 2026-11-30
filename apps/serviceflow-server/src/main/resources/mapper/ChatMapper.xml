@@ -16,14 +16,37 @@
   <select id="messages" resultType="com.serviceflow.model.ChatModels$Message">
     SELECT public_id,role,content,intent,CAST(metadata AS CHAR) metadata_json,created_at FROM chat_message WHERE session_id=#{sessionId} ORDER BY created_at,id
   </select>
-  <select id="recentHistory" resultType="map">
-    SELECT m.role, m.content
-    FROM chat_request r
-    JOIN chat_message u ON u.session_id=r.session_id AND u.public_id=r.user_message_id
-    JOIN chat_message m ON m.session_id=r.session_id AND m.id &lt; u.id
-    WHERE r.session_id=#{sessionId} AND r.client_request_id=#{clientRequestId}
-    ORDER BY m.created_at DESC, m.id DESC LIMIT 8
+  <select id="contextTurns" resultType="com.serviceflow.model.ChatModels$ContextTurn">
+    SELECT a.id AS position, CONCAT(a.public_id, ':0') AS event_id,
+           LEFT(u.content, 600) AS question, LEFT(a.content, 450) AS answer,
+           CAST(u.metadata AS CHAR) AS selection_json, CAST(a.metadata AS CHAR) AS reply_json
+    FROM chat_request current_request
+    JOIN chat_message incoming ON incoming.public_id=current_request.user_message_id
+    JOIN chat_message a ON a.session_id=current_request.session_id AND a.role='ASSISTANT' AND a.id &lt; incoming.id
+    LEFT JOIN chat_request r ON r.session_id=a.session_id AND r.client_request_id=a.client_request_id
+    LEFT JOIN chat_message u ON u.session_id=a.session_id AND u.public_id=COALESCE(r.user_message_id, (
+      SELECT legacy.public_id FROM chat_message legacy
+      WHERE legacy.session_id=a.session_id AND legacy.role='USER' AND legacy.id &lt; a.id
+      ORDER BY legacy.id DESC LIMIT 1
+    ))
+    WHERE current_request.session_id=#{sessionId} AND current_request.client_request_id=#{clientRequestId}
+      AND a.id &gt; #{after}
+    <if test="before != null">AND a.id &lt; #{before}</if>
+    ORDER BY a.id <choose><when test="oldestFirst">ASC</when><otherwise>DESC</otherwise></choose>
+    LIMIT #{limit}
   </select>
+  <select id="conversationSummary" resultType="string">
+    SELECT CAST(s.conversation_summary AS CHAR)
+    FROM chat_session s JOIN chat_request r ON r.session_id=s.id
+    JOIN chat_message u ON u.public_id=r.user_message_id
+    WHERE s.id=#{sessionId} AND s.deleted_at IS NULL AND r.client_request_id=#{clientRequestId}
+      AND CAST(s.conversation_summary-&gt;&gt;'$.position' AS UNSIGNED) &lt; u.id
+  </select>
+  <update id="updateConversationSummary">
+    UPDATE chat_session SET conversation_summary=CAST(#{summary} AS JSON)
+    WHERE id=#{sessionId} AND deleted_at IS NULL
+      AND COALESCE(CAST(conversation_summary-&gt;&gt;'$.position' AS UNSIGNED), 0)=#{expected}
+  </update>
   <select id="eventContext" resultType="com.serviceflow.mapper.ChatMapper$EventContextRow">
     SELECT id AS session_id, CAST(event_context AS CHAR) AS heads
     FROM chat_session WHERE id=#{sessionId} AND deleted_at IS NULL

@@ -39,7 +39,7 @@ class CloudAiGatewayTest {
 
     @Test
     void acceptsAValidChatIntent() {
-        streamReturns("{\"intent\":\"CHAT\",\"comparison\":false,\"targets\":[]}");
+        streamReturns("{\"intent\":\"CHAT\",\"operation\":\"QUERY\",\"targets\":[]}");
 
         assertThat(gateway.classifyProductReference("你好", ""))
                 .contains(new AiGateway.ProductRouting(Intent.CHAT, false, List.of()));
@@ -47,19 +47,19 @@ class CloudAiGatewayTest {
 
     @Test
     void rejectsInvalidStructuredRoutingOutput() {
-        streamReturns("{\"intent\":\"PRODUCT_ASK\",\"comparison\":false,\"targets\":[]}");
+        streamReturns("{\"intent\":\"PRODUCT_ASK\",\"operation\":\"QUERY\",\"targets\":[]}");
         assertThat(gateway.classifyProductReference("这款手机怎么样", "")).isEmpty();
 
         streamReturns(
                 """
-                {"intent":"PRODUCT_QUERY","comparison":false,"targets":[{"reference":"PREVIOUS","mention":null}]}
+                {"intent":"PRODUCT_QUERY","operation":"QUERY","targets":[{"reference":"PREVIOUS","mention":null}]}
                 """);
         assertThat(gateway.classifyProductReference("这款手机怎么样", "")).isEmpty();
 
         streamReturns("不是 JSON");
         assertThat(gateway.classifyProductReference("这款手机怎么样", "")).isEmpty();
 
-        streamReturns("{\"intent\":\"PRODUCT_QUERY\",\"comparison\":false,\"targets\":[]} 多余文本");
+        streamReturns("{\"intent\":\"PRODUCT_QUERY\",\"operation\":\"QUERY\",\"targets\":[]} 多余文本");
         assertThat(gateway.classifyProductReference("这款手机怎么样", "")).isEmpty();
     }
 
@@ -68,7 +68,7 @@ class CloudAiGatewayTest {
         String question = "苹果16promax 的屏幕呢？";
         streamReturns(
                 """
-                {"intent":"PRODUCT_QUERY","comparison":false,"targets":[{"reference":"NEW","mention":"苹果16promax"}]}
+                {"intent":"PRODUCT_QUERY","operation":"QUERY","targets":[{"reference":"NEW","mention":"苹果16promax"}]}
                 """);
         assertThat(gateway.classifyProductReference(question, "当前商品：iPhone 16"))
                 .contains(new AiGateway.ProductRouting(
@@ -78,7 +78,7 @@ class CloudAiGatewayTest {
 
         streamReturns(
                 """
-                {"intent":"PRODUCT_QUERY","comparison":false,"targets":[{"reference":"NEW","mention":"iPhone 16 Pro Max"}]}
+                {"intent":"PRODUCT_QUERY","operation":"QUERY","targets":[{"reference":"NEW","mention":"iPhone 16 Pro Max"}]}
                 """);
         assertThat(gateway.classifyProductReference(question, "当前商品：iPhone 16")).isEmpty();
     }
@@ -87,7 +87,7 @@ class CloudAiGatewayTest {
     void keepsOrderedProductTargetsAndExcludesTheBackgroundProduct() {
         streamReturns(
                 """
-                {"intent":"PRODUCT_QUERY","comparison":true,"targets":[
+                {"intent":"PRODUCT_QUERY","operation":"COMPARE","targets":[
                   {"reference":"NEW","mention":"苹果16"},
                   {"reference":"NEW","mention":"Pixel 9"}]}
                 """);
@@ -161,7 +161,11 @@ class CloudAiGatewayTest {
         assertThat(options.getTools())
                 .extracting(t -> t.getFunction().getName())
                 .containsExactly(
-                        "search_orders", "read_current_order", "select_order_candidate", "ask_order_clarification");
+                        "search_orders",
+                        "read_order_candidates",
+                        "read_current_order",
+                        "select_order_candidate",
+                        "ask_order_clarification");
     }
 
     @Test
@@ -198,6 +202,46 @@ class CloudAiGatewayTest {
 
     private AssistantMessage.ToolCall tool(String name, String arguments) {
         return new AssistantMessage.ToolCall(name, "function", name, arguments);
+    }
+
+    @Test
+    void modelsCanAppendGroundedMentionsAndCannotReplaceAnInvalidPosition() {
+        String query = "前面三款留着，苹果16和 S24 也放进去";
+        streamReturns(
+                """
+                {"intent":"PRODUCT_QUERY","operation":"APPEND","targets":[
+                  {"reference":"NEW","mention":"苹果16"},{"reference":"NEW","mention":"S24"}]}
+                """);
+        var plan = gateway.classifyProductReference(query, "当前商品清单：三款").orElseThrow();
+        assertThat(plan.operation()).isEqualTo(AiGateway.ProductOperation.APPEND);
+        assertThat(plan.targets()).extracting(AiGateway.ProductTarget::mention).containsExactly("苹果16", "S24");
+        streamReturns(
+                """
+                {"intent":"PRODUCT_QUERY","operation":"REPLACE","replacePosition":0,
+                 "targets":[{"reference":"NEW","mention":"苹果16"}]}
+                """);
+        assertThat(gateway.classifyProductReference("换成苹果16", "当前商品清单：三款")).isEmpty();
+    }
+
+    @Test
+    void orderToolBindsCalendarPeriodAndOnlyAcceptsExistingCandidatePositions() {
+        var today = LocalDate.of(2026, 1, 15);
+        toolsReturn(tool(
+                "search_orders",
+                """
+                {"period":"PREVIOUS_MONTH","useCurrentProducts":true}
+                """));
+        var filters = new com.serviceflow.model.OrderModels.Search(
+                null, null, LocalDate.of(2025, 12, 1), LocalDate.of(2025, 12, 31));
+        assertThat(gateway.requestOrderTool("这些里上个月我买过哪些", today, false, List.of(), "近期对话", true))
+                .contains(new AiGateway.OrderCommand.Search(filters, List.of(), true));
+        toolsReturn(tool("read_order_candidates", "{\"indices\":[2,1]}"));
+        var sample = new com.serviceflow.model.OrderModels.Summary(
+                "order", "PAID", java.math.BigDecimal.TEN, java.time.Instant.now(), List.of());
+        assertThat(gateway.requestOrderTool("第二单和第一单的物流", today, false, List.of(sample, sample)))
+                .contains(new AiGateway.OrderCommand.ReadCandidates(List.of(2, 1)));
+        assertThatThrownBy(() -> gateway.requestOrderTool("第二单和第一单的物流", today, false, List.of(sample)))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     private void toolsReturn(AssistantMessage.ToolCall... tools) {

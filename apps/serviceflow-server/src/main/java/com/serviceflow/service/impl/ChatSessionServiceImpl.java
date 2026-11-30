@@ -9,7 +9,6 @@ import com.serviceflow.model.ChatModels;
 import com.serviceflow.security.CurrentPrincipal;
 import com.serviceflow.service.ChatSessionService;
 import com.serviceflow.service.impl.support.ChatEventCodec;
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -80,9 +79,7 @@ public final class ChatSessionServiceImpl implements ChatSessionService {
                     var item = history.get(index);
                     String publicId = item.get("publicId");
                     if (publicId == null) {
-                        String legacy = sessionId + ":" + index + ":" + item.get("content");
-                        publicId = UUID.nameUUIDFromBytes(legacy.getBytes(StandardCharsets.UTF_8))
-                                .toString();
+                        publicId = ChatEventCodec.legacyGuestMessageId(sessionId, index, item.get("content"));
                     }
                     return new ChatModels.Message(
                             publicId,

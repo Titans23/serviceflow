@@ -68,7 +68,7 @@ public final class RagEvaluationController {
         StringBuilder selection = new StringBuilder();
         ai.streamAnswer(
                 GroundedAnswerComposer.SYSTEM_PROMPT,
-                GroundedAnswerComposer.prompt(List.of(), request.question(), serialized),
+                GroundedAnswerComposer.prompt("", request.question(), serialized),
                 selection::append);
         String answer = GroundedAnswerComposer.compose(serialized, selection.toString(), mapper);
         return Map.of(

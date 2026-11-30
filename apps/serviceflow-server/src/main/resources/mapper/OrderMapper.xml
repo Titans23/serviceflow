@@ -28,6 +28,12 @@
     <if test="status != null">AND o.status=#{status}</if>
     <if test="from != null">AND o.created_at &gt;= #{from}</if>
     <if test="until != null">AND o.created_at &lt; #{until}</if>
+    <if test="productIds != null and !productIds.isEmpty()">
+      AND EXISTS (
+        SELECT 1 FROM order_item i WHERE i.order_id=o.id AND i.product_id IN
+        <foreach collection="productIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+      )
+    </if>
     <if test="keyword != null">
       AND (LOCATE(#{keyword},o.order_no)&gt;0 OR EXISTS (
         SELECT 1 FROM order_item i JOIN product p ON p.id=i.product_id

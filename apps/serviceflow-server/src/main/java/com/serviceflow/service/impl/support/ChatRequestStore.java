@@ -7,7 +7,6 @@ import com.serviceflow.model.ChatModels;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
@@ -107,8 +106,19 @@ public class ChatRequestStore {
         return message == null ? null : message.metadataJson();
     }
 
-    public List<Map<String, String>> recentHistory(long sessionId, String requestId) {
-        return chats.recentHistory(sessionId, requestId).reversed();
+    public List<ChatModels.ContextTurn> contextTurns(
+            long sessionId, String requestId, long after, Long before, int limit) {
+        List<ChatModels.ContextTurn> turns =
+                chats.contextTurns(sessionId, requestId, after, before, before != null, limit);
+        return before == null ? turns.reversed() : turns;
+    }
+
+    public String conversationSummary(long sessionId, String requestId) {
+        return chats.conversationSummary(sessionId, requestId);
+    }
+
+    public void saveConversationSummary(long sessionId, long expectedPosition, String summary) {
+        chats.updateConversationSummary(sessionId, expectedPosition, summary);
     }
 
     private ChatMapper.EventContextRow requireEventContext(long sessionId, boolean lock) {

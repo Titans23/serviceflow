@@ -5,6 +5,7 @@ import com.serviceflow.model.ChatModels;
 import com.serviceflow.security.CurrentPrincipal;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Supplier;
 
 public final class ServiceFlowState {
     private final String sessionId;
@@ -20,6 +21,8 @@ public final class ServiceFlowState {
     private ProductRouting productRouting;
     private ChatModels.ComparisonSelection comparisonSelection;
     private ChatModels.ConversationContext conversation = ChatModels.ConversationContext.EMPTY;
+    private Supplier<String> memoryLoader = () -> "";
+    private String promptContext;
     private boolean clearProductContext;
     private int retryCount;
 
@@ -114,6 +117,15 @@ public final class ServiceFlowState {
 
     public void conversation(ChatModels.ConversationContext value) {
         conversation = value;
+    }
+
+    public void memoryLoader(Supplier<String> loader) {
+        memoryLoader = loader;
+    }
+
+    public String promptContext() {
+        if (promptContext == null) promptContext = memoryLoader.get();
+        return promptContext;
     }
 
     public boolean clearProductContext() {

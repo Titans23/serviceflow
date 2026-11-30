@@ -144,6 +144,47 @@ test('model failure can retry a comparison selection in the same bubble', async 
   await expect(page.locator('.message.ASSISTANT')).toHaveCount(2)
 })
 
+test('restores product and order lists as individual read-only cards', async ({ page }) => {
+  const history = [
+    {
+      role: 'ASSISTANT',
+      content: '查到商品目录和本人订单',
+      metadataJson: JSON.stringify({
+        events: [
+          {
+            type: 'card',
+            name: 'products',
+            data: [
+              { id: 1, name: '商品 A', sku: 'SKU-A', listPrice: 199, saleStatus: 'ON_SALE' },
+              { id: 2, name: '商品 B', sku: 'SKU-B', listPrice: null, saleStatus: 'OFF_SALE' },
+            ],
+          },
+          {
+            type: 'card',
+            name: 'orders',
+            data: [
+              {
+                orderNo: 'ORDER-A',
+                status: 'SHIPPED',
+                totalAmount: 199,
+                shipment: [{ description: '已到达分拨中心' }],
+              },
+              { orderNo: 'ORDER-B', status: 'PAID', totalAmount: 299 },
+            ],
+          },
+        ],
+      }),
+    },
+  ]
+  await openChat(page, history)
+  await expect(page.getByRole('link', { name: '商品 A' })).toHaveAttribute('href', '/products/1')
+  await expect(page.getByRole('link', { name: '商品 B' })).toHaveAttribute('href', '/products/2')
+  await expect(page.getByText('订单 ORDER-A')).toBeVisible()
+  await expect(page.getByText('订单 ORDER-B')).toBeVisible()
+  await expect(page.getByText('已到达分拨中心', { exact: false })).toBeVisible()
+  await expect(page.getByRole('button', { name: '确认取消' })).toHaveCount(0)
+})
+
 test('transport errors retain their reasons and a new turn retires the old retry', async ({
   page,
 }) => {

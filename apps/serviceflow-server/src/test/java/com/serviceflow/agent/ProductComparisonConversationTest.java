@@ -6,7 +6,9 @@ import static org.mockito.Mockito.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.serviceflow.ai.AiGateway;
+import com.serviceflow.ai.AiGateway.ProductOperation;
 import com.serviceflow.ai.AiGateway.ProductReference;
+import com.serviceflow.ai.AiGateway.ProductRouting;
 import com.serviceflow.ai.AiGateway.ProductTarget;
 import com.serviceflow.model.ChatModels;
 import com.serviceflow.model.ChatModels.ComparisonSelection;
@@ -102,7 +104,7 @@ class ProductComparisonConversationTest {
         String query = "对比这 5 款手机：Phone 1、苹果叫法、Phone 2、另一种叫法、Phone 5";
         AiGateway ai = mock(AiGateway.class);
         when(ai.classifyProductReference(query, "")).thenThrow(new IllegalStateException("classifier unavailable"));
-        assertThat(CustomerWorkflow.classifyIntent(ai, query, "").targets()).isEmpty();
+        assertThat(CustomerWorkflow.classifyIntent(ai, query, "")).isEmpty();
         var terms = ProductReferenceRules.comparisonTargets(query);
         int expected = ProductReferenceRules.expectedCount(query);
         when(products.search(null, null, 0, 50))
@@ -234,6 +236,43 @@ class ProductComparisonConversationTest {
         assertThat(reply.answer()).contains("最多比较 10 款");
         assertThat(events).contains(new AbstractMap.SimpleImmutableEntry<>(ChatModels.COMPARISON_STATE, null));
         verifyNoInteractions(products);
+    }
+
+    @Test
+    void appendsAndReplacesOnlyTheRequestedItemsInTheRecordedOrder() {
+        start(List.of(target("Phone 1"), target("Phone 2"), target("Phone 3")), 3, false);
+        var original = stored.get();
+        clearInvocations(products);
+
+        var added = conversation.amend(
+                state(),
+                new ProductRouting(
+                        Intent.PRODUCT_QUERY,
+                        ProductOperation.APPEND,
+                        List.of(target("Phone 4"), target("Phone 5")),
+                        null),
+                this::recordEvent);
+        assertThat(added.productIds()).containsExactly(1L, 2L, 3L, 4L, 5L);
+        verify(products, never()).resolve("Phone 1");
+        verify(products, never()).resolve("Phone 2");
+        verify(products, never()).resolve("Phone 3");
+        assertThat(stored.get().comparisonId()).isEqualTo(original.comparisonId());
+        assertThat(stored.get().revision()).isNotEqualTo(original.revision());
+
+        var changed = conversation.amend(
+                state(),
+                new ProductRouting(Intent.PRODUCT_QUERY, ProductOperation.REPLACE, List.of(target("Phone 6")), 2),
+                this::recordEvent);
+        assertThat(changed.productIds()).containsExactly(1L, 6L, 3L, 4L, 5L);
+    }
+
+    @Test
+    void multipleProductQueriesReturnFreshCatalogCardsInMentionOrder() {
+        var result =
+                conversation.listProducts(state(), List.of(target("Phone 3"), target("Phone 1")), this::recordEvent);
+        assertThat(result.productIds()).containsExactly(3L, 1L);
+        assertThat(events).contains(Map.entry("products", List.of(fixtures.get(2), fixtures.getFirst())));
+        verify(products, never()).compareForChat(anyList());
     }
 
     private CustomerWorkflow.Result start(List<ProductTarget> targets, int count, boolean semantic) {

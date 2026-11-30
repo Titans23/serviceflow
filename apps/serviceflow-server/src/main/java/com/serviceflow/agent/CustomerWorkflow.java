@@ -27,9 +27,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.bsc.langgraph4j.CompileConfig;
@@ -56,6 +58,7 @@ public final class CustomerWorkflow {
             "这款|这个|该机|这台|它|充电|电池|续航|防水|防尘|屏幕|拍照|相机|摄像|存储|内存|重量|尺寸|适配|兼容|支持|功能|使用|配对|连接|重置|恢复出厂|重启|按键|手势|触控|音量");
     private static final String GRAPH_ID = "serviceflow-customer";
     private static final String CONVERSATION_CONTEXT = "conversationContext";
+    private static final String PROMPT_MEMORY = "promptMemory";
     private static final Logger log = LoggerFactory.getLogger(CustomerWorkflow.class);
     private static final Pattern ORDER_NO = Pattern.compile("SF\\d{12,}", Pattern.CASE_INSENSITIVE);
     private static final Pattern MODEL = Pattern.compile(
@@ -93,7 +96,7 @@ public final class CustomerWorkflow {
         this.products = products;
         this.productReferences = productReferences;
         this.comparison = new ProductComparisonConversation(products, productReferences);
-        this.orderConversation = new OrderConversation(ai, orders, actions);
+        this.orderConversation = new OrderConversation(ai, orders, actions, productReferences);
         this.actions = actions;
         this.tickets = tickets;
         this.rag = rag;
@@ -182,6 +185,7 @@ public final class CustomerWorkflow {
                                         .threadId(state.sessionId())
                                         // 从会话事件读取的状态只供本轮使用，避免再写入图检查点。
                                         .putMetadata(CONVERSATION_CONTEXT, state.conversation())
+                                        .putMetadata(PROMPT_MEMORY, (Supplier<String>) state::promptContext)
                                         .build())
                         .orElseThrow();
             } finally {
@@ -255,26 +259,54 @@ public final class CustomerWorkflow {
         boolean pendingOrders =
                 !runtime.principal().guest() && runtime.conversation().orders() != null;
         boolean currentOrder = runtime.activeOrderNo() != null
-                || (!runtime.principal().guest() && runtime.conversation().orderNo() != null);
+                || (!runtime.principal().guest()
+                        && (runtime.conversation().orderNo() != null
+                                || !runtime.conversation().orderNos().isEmpty()));
         if (OrderConversation.isExactLookup(state.query())
                 || (!pendingOrders && currentOrder && OrderConversation.isCurrentLookup(state.query())))
             return Intent.ORDER_QUERY;
         if (runtime.selectedProductId() != null) return Intent.PRODUCT_QUERY;
-        // 云模式调用大模型分类；演示模式使用关键词规则分类。
-        String classificationContext = "";
+        if (SKU.matcher(state.query().strip()).matches()) return Intent.PRODUCT_QUERY;
+        StringBuilder classificationContext = new StringBuilder();
         try {
             var contextProduct = productReferences.find(runtime.pageProductId());
-            if (contextProduct != null) classificationContext = "当前商品：" + contextProduct.name() + "。\n";
+            if (contextProduct != null)
+                classificationContext
+                        .append("当前商品：")
+                        .append(contextProduct.name())
+                        .append("。\n");
         } catch (org.springframework.dao.DataAccessException unavailable) {
             log.debug("Product context unavailable for intent routing");
         }
-        if (pendingOrders) classificationContext = "用户正在从候选订单中选择，可继续查询或更换话题。\n" + classificationContext;
-        else if (currentOrder) classificationContext = "当前会话关联本人订单，可指代它查询，也可切换到商品等其他话题。\n" + classificationContext;
-        var routing = classifyIntent(ai, state.query(), classificationContext);
-        Intent classified = routing.intent();
-        if (productReferences.semanticEnabled()) {
-            runtime.productRouting(routing);
+        if (pendingOrders) classificationContext.append("当前有本人订单候选，可按位置查询。\n");
+        else if (currentOrder) classificationContext.append("当前会话关联本人订单详情。\n");
+        var comparison = runtime.conversation().comparison();
+        if (comparison != null) {
+            classificationContext.append("当前商品清单（按位置）：\n");
+            for (int index = 0; index < comparison.targets().size(); index++) {
+                var item = comparison.targets().get(index);
+                classificationContext
+                        .append(index + 1)
+                        .append(". ")
+                        .append(
+                                item.confirmed() == null
+                                        ? (item.skipped() ? "已跳过" : "待确认 " + item.label())
+                                        : item.confirmed().name() + "（"
+                                                + item.confirmed().sku() + "）")
+                        .append('\n');
+            }
         }
+        var planned = classifyIntent(
+                ai,
+                state.query(),
+                classificationContext.append(runtime.promptContext()).toString());
+        if (planned.isPresent()) {
+            runtime.productRouting(planned.get());
+            return planned.get().intent();
+        }
+        // 只有模型未给出有效计划时，才使用明确编号、商品页和原有规则降级。
+        Intent classified = Intent.fromKeywords(state.query());
+        if (OrderSearchRules.searchesPreviousMonth(state.query())) return Intent.ORDER_QUERY;
         if (state.query().contains("退货")
                 && currentOrder
                 && !state.query().contains("政策")
@@ -294,7 +326,6 @@ public final class CustomerWorkflow {
                         || !modelMentions(state.query()).isEmpty()
                         || !skuMentions(state.query()).isEmpty()
                         || ProductReferenceResolver.hasHanModel(state.query())
-                        || !routing.targets().isEmpty()
                         || (comparisonSemanticFallbackEnabled
                                 && ProductReferenceRules.completeExplicitList(
                                         state.query(),
@@ -306,16 +337,15 @@ public final class CustomerWorkflow {
         return classified;
     }
 
-    static ProductRouting classifyIntent(AiGateway ai, String query, String context) {
+    static Optional<ProductRouting> classifyIntent(AiGateway ai, String query, String context) {
         try {
-            var routing = ai.classifyProductReference(query, context);
-            if (routing.isPresent()) return routing.get();
+            return ai.classifyProductReference(query, context);
         } catch (RuntimeException failure) {
             if (Thread.currentThread().isInterrupted()) throw failure;
             log.debug(
                     "Intent classification unavailable ({})", failure.getClass().getSimpleName());
         }
-        return new ProductRouting(Intent.fromKeywords(query), false, List.of());
+        return Optional.empty();
     }
 
     static Intent prioritizePageProduct(Intent classified, long pageProductId, String query) {
@@ -370,40 +400,50 @@ public final class CustomerWorkflow {
     }
 
     private Result product(ServiceFlowState state, BiConsumer<String, Object> events) {
-        // 比较卡提交的是已有目标位置，直接续接 Redis 中的目标列表，避免重新解析原问题。
+        // 点卡直接续接已提交的目标位置，不重新解析原问题。
         if (state.comparisonSelection() != null) return comparison.continueComparison(state, events);
         ProductRouting routing = state.productRouting();
         List<ProductTarget> targets = routing == null ? List.of() : routing.targets();
-        String targetClause = ProductReferenceRules.targetClause(state.query());
-        // 句子明确转向新目标时，再核对模型摘录是否落在本轮目标范围内。
-        if (!targetClause.isBlank() && !targetClause.equals(state.query())) {
-            targets = targets.stream()
-                    .filter(target ->
-                            target.reference() == ProductReference.CURRENT || targetClause.contains(target.mention()))
-                    .toList();
+        if (routing != null) {
+            switch (routing.operation()) {
+                case APPEND, REPLACE -> {
+                    return comparison.amend(state, routing, events);
+                }
+                case COMPARE -> {
+                    int expected = ProductReferenceRules.expectedCount(state.query());
+                    return comparison.start(state, targets, expected, true, events);
+                }
+                case QUERY -> {
+                    if (targets.size() > 1) return comparison.listProducts(state, targets, events);
+                }
+            }
         }
-        if (state.selectedProductId() == null
-                && (requestsProductComparison(state.query()) || (routing != null && routing.comparison()))) {
+        if (routing == null && state.selectedProductId() == null && requestsProductComparison(state.query())) {
             List<ProductTarget> rules = ProductReferenceRules.comparisonTargets(state.query());
             int expected = ProductReferenceRules.expectedCount(state.query());
-            if ((routing != null && routing.comparison())
-                    || ProductReferenceRules.comparesProducts(state.query(), rules, expected)) {
-                // 原文已列足用户要求的数量时，可用规则补回模型漏掉的位置，保留原来的商品顺序。
-                boolean completeSourceList = expected >= 2 && rules.size() == expected && rules.size() > targets.size();
-                boolean useModelTargets = !targets.isEmpty() && !completeSourceList;
-                boolean allowSemanticMatching = useModelTargets
-                        || (comparisonSemanticFallbackEnabled
-                                && ProductReferenceRules.completeExplicitList(state.query(), expected, rules));
+            if (ProductReferenceRules.comparesProducts(state.query(), rules, expected)) {
                 return comparison.start(
-                        state, useModelTargets ? targets : rules, expected, allowSemanticMatching, events);
+                        state,
+                        rules,
+                        expected,
+                        comparisonSemanticFallbackEnabled
+                                && ProductReferenceRules.completeExplicitList(state.query(), expected, rules),
+                        events);
             }
         }
         // 先确定商品范围。需要澄清时直接返回，等用户选择后再查说明书。
         ProductTarget target = targets.size() == 1 ? targets.getFirst() : null;
+        Long selectedProduct = state.selectedProductId();
+        if (target != null && target.reference() == ProductReference.COLLECTION_ITEM) {
+            var source = state.conversation().comparison();
+            var confirmed = source == null ? null : source.confirmedAt(target.position());
+            if (confirmed == null) return new Result("请确认你指的是清单中的哪一款商品。", List.of());
+            selectedProduct = confirmed.id();
+        }
         var resolution = productReferences.resolve(
                 state.query(),
                 state.pageProductId(),
-                state.selectedProductId(),
+                selectedProduct,
                 target == null ? ProductReference.UNCLEAR : target.reference(),
                 target == null ? null : target.mention());
         state.clearProductContext(resolution.clearCurrent());
@@ -707,6 +747,9 @@ public final class CustomerWorkflow {
             runtime.activeOrderNo(orderNo.isBlank() ? null : orderNo);
             runtime.conversation((ChatModels.ConversationContext)
                     config.metadata(CONVERSATION_CONTEXT).orElse(ChatModels.ConversationContext.EMPTY));
+            if (config.metadata(PROMPT_MEMORY).orElse(null) instanceof Supplier<?> loader) {
+                runtime.memoryLoader(() -> (String) loader.get());
+            }
             Number selectedId =
                     value("selectedProductId").map(Number.class::cast).orElse(0L);
             runtime.selectedProductId(selectedId.longValue() > 0 ? selectedId.longValue() : null);

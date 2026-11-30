@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.NullNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.serviceflow.model.ChatModels;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -14,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Function;
 
 /** Stores ordered business events once and projects the same IDs for history and SSE. */
@@ -23,10 +25,12 @@ public final class ChatEventCodec {
             Set.of(ChatModels.PRODUCT_STATE, ChatModels.ORDER_STATE, ChatModels.COMPARISON_STATE);
     private static final Map<String, String> CARD_FIELDS = Map.of(
             "order", "order",
+            "orders", "orders",
             "order_selection_required", "orderCandidates",
             "product_selection_required", "productCandidates",
             "comparison_selection_required", "pendingComparison",
             "product_comparison", "productComparison",
+            "products", "products",
             "action_required", "action",
             "ticket", "ticket");
 
@@ -34,6 +38,11 @@ public final class ChatEventCodec {
 
     public ChatEventCodec(ObjectMapper mapper) {
         this.mapper = mapper;
+    }
+
+    public static String legacyGuestMessageId(String sessionId, int index, String content) {
+        String original = sessionId + ":" + index + ":" + content;
+        return UUID.nameUUIDFromBytes(original.getBytes(StandardCharsets.UTF_8)).toString();
     }
 
     public String userMetadata(ChatModels.MessageRequest request) {
@@ -92,7 +101,9 @@ public final class ChatEventCodec {
         String card =
                 switch (name) {
                     case ChatModels.COMPARISON_STATE -> "comparison_selection_required";
-                    case ChatModels.ORDER_STATE -> data.has("queryId") ? "order_selection_required" : "order";
+                    case ChatModels.ORDER_STATE -> data.isArray()
+                            ? "orders"
+                            : data.has("queryId") ? "order_selection_required" : "order";
                     default -> "";
                 };
         // A visible card can also be the authoritative state event, so its payload is stored once.
@@ -119,29 +130,45 @@ public final class ChatEventCodec {
         return new ChatModels.ContextUpdate(expected, changed ? write(next) : null);
     }
 
-    public ChatModels.ConversationContext context(String headsJson, Function<String, String> loadMetadata) {
+    public ChatModels.ConversationContext context(
+            String headsJson, boolean persistentSession, Function<String, String> loadMetadata) {
         JsonNode heads = read(headsJson);
-        JsonNode product = state(heads, ChatModels.PRODUCT_STATE, loadMetadata);
-        JsonNode order = state(heads, ChatModels.ORDER_STATE, loadMetadata);
-        JsonNode comparison = state(heads, ChatModels.COMPARISON_STATE, loadMetadata);
+        JsonNode product = state(heads, ChatModels.PRODUCT_STATE, persistentSession, loadMetadata)
+                .data();
+        ConversationEvent order = state(heads, ChatModels.ORDER_STATE, persistentSession, loadMetadata);
+        ConversationEvent comparison = state(heads, ChatModels.COMPARISON_STATE, persistentSession, loadMetadata);
+        List<String> orderNos = new ArrayList<>();
+        if (order.data().isArray()) {
+            order.data().forEach(item -> orderNos.add(item.path("orderNo").asText()));
+        }
         return new ChatModels.ConversationContext(
                 product.isIntegralNumber() ? product.longValue() : null,
-                order.path("orderNo").textValue(),
-                order.has("queryId") ? mapper.convertValue(order, ChatModels.OrderCandidates.class) : null,
-                comparison.isObject() ? mapper.convertValue(comparison, ChatModels.PendingComparison.class) : null);
+                order.data().path("orderNo").textValue(),
+                order.fresh() && order.data().has("queryId")
+                        ? mapper.convertValue(order.data(), ChatModels.OrderCandidates.class)
+                        : null,
+                comparison.data().isObject()
+                        ? mapper.convertValue(comparison.data(), ChatModels.PendingComparison.class)
+                        : null,
+                comparison.fresh(),
+                List.copyOf(orderNos));
     }
 
-    private JsonNode state(JsonNode heads, String name, Function<String, String> loadMetadata) {
+    private ConversationEvent state(
+            JsonNode heads, String name, boolean persistentSession, Function<String, String> loadMetadata) {
         String requestId = heads.path(name).textValue();
         if (requestId != null) {
             JsonNode metadata = read(loadMetadata.apply(requestId));
-            if (metadata.path("contextExpiresAt").asLong() > Instant.now().toEpochMilli()) {
+            boolean fresh =
+                    metadata.path("contextExpiresAt").asLong() > Instant.now().toEpochMilli();
+            if (fresh || persistentSession) {
                 for (JsonNode event : metadata.path("events")) {
-                    if (name.equals(event.path("state").asText())) return event.path("data");
+                    if (name.equals(event.path("state").asText()))
+                        return new ConversationEvent(event.path("data"), fresh);
                 }
             }
         }
-        return NullNode.getInstance();
+        return new ConversationEvent(NullNode.getInstance(), false);
     }
 
     public ChatModels.Message forHistory(ChatModels.Message message) {
@@ -217,4 +244,6 @@ public final class ChatEventCodec {
     }
 
     public record RecordedEvent(String name, Object data) {}
+
+    private record ConversationEvent(JsonNode data, boolean fresh) {}
 }

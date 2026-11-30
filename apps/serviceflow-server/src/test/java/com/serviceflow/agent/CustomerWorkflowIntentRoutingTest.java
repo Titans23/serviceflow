@@ -23,7 +23,7 @@ class CustomerWorkflowIntentRoutingTest {
         var routing = new ProductRouting(Intent.CHAT, false, java.util.List.of());
         when(ai.classifyProductReference(question, "")).thenReturn(Optional.of(routing));
 
-        assertThat(CustomerWorkflow.classifyIntent(ai, question, "")).isEqualTo(routing);
+        assertThat(CustomerWorkflow.classifyIntent(ai, question, "")).contains(routing);
         verify(ai).classifyProductReference(question, "");
         verifyNoMoreInteractions(ai);
     }
@@ -33,8 +33,8 @@ class CustomerWorkflowIntentRoutingTest {
         AiGateway ai = mock(AiGateway.class);
         String question = "这款的续航如何？";
         when(ai.classifyProductReference(question, "")).thenReturn(Optional.empty());
-        assertThat(CustomerWorkflow.classifyIntent(ai, question, ""))
-                .isEqualTo(new ProductRouting(Intent.PRODUCT_QUERY, false, java.util.List.of()));
+        assertThat(CustomerWorkflow.classifyIntent(ai, question, "")).isEmpty();
+        assertThat(Intent.fromKeywords(question)).isEqualTo(Intent.PRODUCT_QUERY);
         verify(ai).classifyProductReference(question, "");
         verifyNoMoreInteractions(ai);
     }
@@ -45,8 +45,8 @@ class CustomerWorkflowIntentRoutingTest {
         String question = "保修政策是什么？";
         String context = "当前商品：某型号。\n";
         when(ai.classifyProductReference(question, context)).thenThrow(new IllegalStateException("unavailable"));
-        assertThat(CustomerWorkflow.classifyIntent(ai, question, context))
-                .isEqualTo(new ProductRouting(Intent.KNOWLEDGE_QUERY, false, java.util.List.of()));
+        assertThat(CustomerWorkflow.classifyIntent(ai, question, context)).isEmpty();
+        assertThat(Intent.fromKeywords(question)).isEqualTo(Intent.KNOWLEDGE_QUERY);
         verify(ai).classifyProductReference(question, context);
         verifyNoMoreInteractions(ai);
     }
@@ -59,8 +59,8 @@ class CustomerWorkflowIntentRoutingTest {
                 .thenThrow(
                         new ServiceFlowException(HttpStatus.GATEWAY_TIMEOUT, ErrorCode.MODEL_TIMEOUT, "timeout", true));
 
-        assertThat(CustomerWorkflow.classifyIntent(ai, question, ""))
-                .isEqualTo(new ProductRouting(Intent.ORDER_QUERY, false, java.util.List.of()));
+        assertThat(CustomerWorkflow.classifyIntent(ai, question, "")).isEmpty();
+        assertThat(Intent.fromKeywords(question)).isEqualTo(Intent.ORDER_QUERY);
         verify(ai).classifyProductReference(question, "");
         verifyNoMoreInteractions(ai);
     }

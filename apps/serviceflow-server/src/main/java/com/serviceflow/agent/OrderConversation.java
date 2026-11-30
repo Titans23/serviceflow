@@ -2,6 +2,8 @@ package com.serviceflow.agent;
 
 import com.serviceflow.ai.AiGateway;
 import com.serviceflow.ai.AiGateway.OrderCommand;
+import com.serviceflow.ai.AiGateway.ProductReference;
+import com.serviceflow.ai.AiGateway.ProductTarget;
 import com.serviceflow.ai.OrderCancellationIntent;
 import com.serviceflow.model.ChatActionModels;
 import com.serviceflow.model.ChatModels;
@@ -11,8 +13,12 @@ import com.serviceflow.service.ActionDecisionService;
 import com.serviceflow.service.OrderService;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.regex.Pattern;
@@ -34,11 +40,14 @@ final class OrderConversation {
     private final AiGateway ai;
     private final OrderService orders;
     private final ActionDecisionService actions;
+    private final ProductReferenceResolver products;
 
-    OrderConversation(AiGateway ai, OrderService orders, ActionDecisionService actions) {
+    OrderConversation(
+            AiGateway ai, OrderService orders, ActionDecisionService actions, ProductReferenceResolver products) {
         this.ai = ai;
         this.orders = orders;
         this.actions = actions;
+        this.products = products;
     }
 
     static boolean isSelection(String query) {
@@ -81,11 +90,18 @@ final class OrderConversation {
             }
             return show(state, selection.orderNo(), pending.cancellation(), events);
         }
-        var number = ORDER_NO.matcher(state.query());
-        if (number.find()) {
-            String explicit = number.group().toUpperCase(java.util.Locale.ROOT);
-            if (number.find()) return answer("这次提到了多个订单号，请明确选择要处理的一笔订单。");
-            return show(state, explicit, wantsCancellation(state.query()), events);
+        List<String> explicit = ORDER_NO.matcher(state.query())
+                .results()
+                .map(match -> match.group().toUpperCase(Locale.ROOT))
+                .distinct()
+                .limit(11)
+                .toList();
+        boolean cancel = wantsCancellation(state.query());
+        if (explicit.size() > 1) {
+            return cancel ? answer("请逐笔选择需要取消的订单。") : showMany(state, explicit, events);
+        }
+        if (!explicit.isEmpty()) {
+            return show(state, explicit.getFirst(), cancel, events);
         }
         var ordinal = ORDINAL.matcher(state.query().strip());
         if (ordinal.matches()) {
@@ -95,6 +111,8 @@ final class OrderConversation {
         }
         String current = pending == null ? state.activeOrderNo() : null;
         if (current == null && pending == null) current = state.conversation().orderNo();
+        List<String> batch =
+                pending == null && current == null ? state.conversation().orderNos() : List.of();
         if (current != null && isCurrentLookup(state.query())) return show(state, current, false, events);
         if (OrderSearchRules.ambiguousStatus(state.query())) {
             return answer("未发货涉及待付款、已付款和处理中，请明确要查询的状态。");
@@ -102,11 +120,16 @@ final class OrderConversation {
         // Page context is untrusted input. Check ownership before treating it as usable context.
         if (current != null) orders.get(current, state.principal().requireCustomerId());
         LocalDate today = LocalDate.now(ZoneId.of("Asia/Shanghai"));
-        OrderModels.Search fallback = OrderSearchRules.search(state.query(), today);
+        var selectedProducts = confirmedProducts(state);
         OrderCommand command = null;
         try {
             command = ai.requestOrderTool(
-                            state.query(), today, current != null, pending == null ? List.of() : pending.items())
+                            state.query(),
+                            today,
+                            current != null || !batch.isEmpty(),
+                            pending == null ? List.of() : pending.items(),
+                            state.promptContext(),
+                            !selectedProducts.isEmpty())
                     .orElse(null);
         } catch (RuntimeException failure) {
             if (Thread.currentThread().isInterrupted()) throw failure;
@@ -116,17 +139,24 @@ final class OrderConversation {
         if (command == null
                 || (command instanceof OrderCommand.Search search
                         && search.filters().equals(new OrderModels.Search(null, null, null, null))
+                        && search.productMentions().isEmpty()
+                        && !search.useCurrentProducts()
                         && !OrderSearchRules.listsOrders(state.query()))) {
+            OrderModels.Search fallback = OrderSearchRules.search(state.query(), today);
             command = fallback == null ? new OrderCommand.AskUser() : new OrderCommand.Search(fallback);
             log.debug("Order tool source=rules command={}", command.getClass().getSimpleName());
         } else {
             log.debug("Order tool source=model command={}", command.getClass().getSimpleName());
         }
-        boolean cancel = wantsCancellation(state.query());
         return switch (command) {
-            case OrderCommand.Search search -> search(state, search.filters(), cancel, events);
+            case OrderCommand.Search search -> searchProducts(state, search, selectedProducts, cancel, events);
             case OrderCommand.ReadCurrent ignored -> {
-                if (fallback != null) yield search(state, fallback, cancel, events);
+                // 对可能进入取消确认的请求保留明确筛选条件，避免误操作原订单。
+                var explicitFilters = cancel ? OrderSearchRules.search(state.query(), today) : null;
+                if (explicitFilters != null) yield search(state, explicitFilters, true, Set.of(), events);
+                if (!batch.isEmpty()) {
+                    yield cancel ? answer("请逐笔选择需要取消的订单。") : showMany(state, batch, events);
+                }
                 yield current == null ? ask(pending, events) : show(state, current, cancel, events);
             }
             case OrderCommand.SelectCandidate selected -> {
@@ -134,28 +164,92 @@ final class OrderConversation {
                 // 提交前会校验这一组候选仍是当前版本。
                 yield choose(state, pending, selected.index(), false, events);
             }
+            case OrderCommand.ReadCandidates read -> {
+                var candidates = pending;
+                if (cancel) yield answer("请逐笔选择需要取消的订单。");
+                if (candidates == null
+                        || read.indices().size() < 2
+                        || read.indices().stream()
+                                .anyMatch(index ->
+                                        index < 1 || index > candidates.items().size())) {
+                    yield ask(candidates, events);
+                }
+                yield showMany(
+                        state,
+                        read.indices().stream()
+                                .distinct()
+                                .map(index -> candidates.items().get(index - 1).orderNo())
+                                .toList(),
+                        events);
+            }
             case OrderCommand.AskUser ignored -> ask(pending, events);
         };
+    }
+
+    private List<ChatModels.ComparisonProduct> confirmedProducts(ServiceFlowState state) {
+        var comparison = state.conversation().comparison();
+        if (comparison == null) return List.of();
+        return comparison.targets().stream()
+                .filter(target -> target.confirmed() != null)
+                .map(ChatModels.ComparisonTarget::confirmed)
+                .toList();
+    }
+
+    private CustomerWorkflow.Result searchProducts(
+            ServiceFlowState state,
+            OrderCommand.Search plan,
+            List<ChatModels.ComparisonProduct> currentProducts,
+            boolean cancel,
+            BiConsumer<String, Object> events) {
+        if (plan.useCurrentProducts() && currentProducts.isEmpty()) {
+            return answer("请先确认当前清单中的商品，我再按这些商品查询订单。");
+        }
+        var productsById = new LinkedHashMap<Long, String>();
+        if (plan.useCurrentProducts()) currentProducts.forEach(item -> productsById.put(item.id(), item.sku()));
+        for (String term : plan.productMentions()) {
+            var result = products.resolveComparisonTarget(new ProductTarget(ProductReference.NEW, term), null, true);
+            if (!result.resolved()) return answer("请提供「" + term + "」的完整型号或 SKU，再查询对应的订单。");
+            var confirmed = result.products().getFirst();
+            productsById.put(confirmed.id(), confirmed.sku());
+        }
+        if (productsById.size() > 10) return answer("请将查询的商品缩小到 10 款以内。");
+        boolean multipleProducts = plan.useCurrentProducts() || productsById.size() > 1;
+        if (multipleProducts && cancel) return answer("请明确选择要取消的一笔订单。");
+        return search(
+                state,
+                plan.filters().withProducts(List.copyOf(productsById.keySet())),
+                cancel,
+                new LinkedHashSet<>(productsById.values()),
+                events);
     }
 
     private CustomerWorkflow.Result search(
             ServiceFlowState state,
             OrderModels.Search filters,
             boolean cancellation,
+            Set<String> matchingSkus,
             BiConsumer<String, Object> events) {
         OrderModels.Page found = orders.search(state.principal().requireCustomerId(), filters, null, 10);
+        var matchingNames = found.items().stream()
+                .flatMap(order -> order.items().stream())
+                .filter(item -> matchingSkus.contains(item.sku()))
+                .map(OrderModels.Item::productName)
+                .distinct()
+                .toList();
+        String matched = matchingNames.isEmpty() ? "" : " 本页订单匹配的商品有" + String.join("、", matchingNames) + "。";
         if (found.items().size() == 1 && found.nextCursor() == null) {
-            return show(state, found.items().getFirst().orderNo(), cancellation, events);
+            var details = show(state, found.items().getFirst().orderNo(), cancellation, events);
+            return matched.isEmpty() ? details : answer(details.answer() + matched);
         }
         var candidates = new OrderCandidates(
                 UUID.randomUUID().toString(), found.items(), found.nextCursor() != null, cancellation);
         events.accept(ChatModels.ORDER_STATE, found.items().isEmpty() ? null : candidates);
         events.accept("order_selection_required", candidates);
         if (found.items().isEmpty()) return answer("没有找到符合条件的本人订单，请检查商品名称或下单日期，也可以在“我的订单”中查看。");
-        return answer(
-                found.nextCursor() == null
+        return answer((found.nextCursor() == null
                         ? "找到多笔符合条件的订单，请点击要处理的订单，或回复“第一笔”“第二笔”。"
-                        : "符合条件的订单较多，先展示最近的10笔。请选择其中一笔，或补充商品名称、日期缩小范围。");
+                        : "符合条件的订单较多，先展示最近的10笔。请选择其中一笔，或补充商品名称、日期缩小范围。")
+                + matched);
     }
 
     private CustomerWorkflow.Result choose(
@@ -177,6 +271,18 @@ final class OrderConversation {
             return answer("还不能确定您指的是哪一笔，请点击订单卡片或回复对应序号。");
         }
         return answer("请告诉我商品名称或下单日期，也可以从“我的订单”选择一笔后咨询。");
+    }
+
+    private CustomerWorkflow.Result showMany(
+            ServiceFlowState state, List<String> orderNumbers, BiConsumer<String, Object> events) {
+        if (orderNumbers.size() < 2 || orderNumbers.size() > 10) return answer("请明确提供 2 到 10 笔要查看的订单。");
+        long owner = state.principal().requireCustomerId();
+        // 所有编号都查过归属后才发布列表。多订单请求只读，不生成取消动作。
+        var views =
+                orderNumbers.stream().map(number -> orders.get(number, owner)).toList();
+        events.accept(ChatModels.ORDER_STATE, views);
+        events.accept("orders", views);
+        return answer("已查到 " + views.size() + " 笔本人订单的最新状态和物流。");
     }
 
     private CustomerWorkflow.Result show(

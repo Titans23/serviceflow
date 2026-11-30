@@ -23,7 +23,6 @@ public final class ChatMemory {
 
     private static final Duration SESSION_TTL = Duration.ofMinutes(30);
     private static final Duration REQUEST_LOCK_TTL = Duration.ofMinutes(2);
-    private static final int MAX_HISTORY_SIZE = 20;
     private static final DefaultRedisScript<String> CLAIM_REQUEST = new DefaultRedisScript<>(
             """
             local completed = redis.call('GET', KEYS[1])
@@ -35,13 +34,20 @@ public final class ChatMemory {
     private static final DefaultRedisScript<Long> COMPLETE_REQUEST = new DefaultRedisScript<>(
             """
             if redis.call('GET', KEYS[1]) ~= ARGV[1] or redis.call('EXISTS', KEYS[4]) == 0 then return 0 end
-            if ARGV[7] == '1' and (redis.call('GET', KEYS[5]) or '') ~= ARGV[8] then return -1 end
+            if ARGV[6] == '1' and (redis.call('GET', KEYS[5]) or '') ~= ARGV[7] then return -1 end
             redis.call('RPUSH', KEYS[3], ARGV[3], ARGV[4])
-            redis.call('LTRIM', KEYS[3], -tonumber(ARGV[6]), -1)
             redis.call('PEXPIRE', KEYS[3], ARGV[5])
             redis.call('SET', KEYS[2], ARGV[2], 'PX', ARGV[5])
-            if ARGV[9] ~= '' then redis.call('SET', KEYS[5], ARGV[9], 'PX', ARGV[5]) end
+            if ARGV[8] ~= '' then redis.call('SET', KEYS[5], ARGV[8], 'PX', ARGV[5]) end
             redis.call('DEL', KEYS[1])
+            return 1
+            """,
+            Long.class);
+    private static final DefaultRedisScript<Long> SAVE_SUMMARY = new DefaultRedisScript<>(
+            """
+            local ttl = redis.call('PTTL', KEYS[1])
+            if ttl <= 0 or (redis.call('GET', KEYS[2]) or '') ~= ARGV[1] then return 0 end
+            redis.call('SET', KEYS[2], ARGV[2], 'PX', ttl)
             return 1
             """,
             Long.class);
@@ -74,7 +80,11 @@ public final class ChatMemory {
     }
 
     public void deleteGuestSession(String subject, String id) {
-        redis.delete(List.of(sessionKey(subject, id), memoryKey(subject, id), eventContextKey(subject, id)));
+        redis.delete(List.of(
+                sessionKey(subject, id),
+                memoryKey(subject, id),
+                eventContextKey(subject, id),
+                summaryKey(subject, id)));
         redis.opsForZSet().remove(sessionIndexKey(subject), id);
     }
 
@@ -98,7 +108,6 @@ public final class ChatMemory {
         try {
             String key = memoryKey(subject, sessionId);
             redis.opsForList().rightPush(key, messageJson(role, content, metadataJson));
-            redis.opsForList().trim(key, -MAX_HISTORY_SIZE, -1);
             redis.expire(key, SESSION_TTL);
         } catch (Exception exception) {
             throw new IllegalStateException("Cannot store chat memory", exception);
@@ -196,7 +205,6 @@ public final class ChatMemory {
                     user,
                     assistant,
                     Long.toString(SESSION_TTL.toMillis()),
-                    Integer.toString(MAX_HISTORY_SIZE),
                     context == null ? "0" : "1",
                     context == null ? "" : Objects.toString(context.expected(), ""),
                     context == null ? "" : Objects.toString(context.next(), ""));
@@ -217,6 +225,18 @@ public final class ChatMemory {
 
     public String eventContext(String subject, String sessionId) {
         return redis.opsForValue().get(eventContextKey(subject, sessionId));
+    }
+
+    public String conversationSummary(String subject, String sessionId) {
+        return redis.opsForValue().get(summaryKey(subject, sessionId));
+    }
+
+    public void saveConversationSummary(String subject, String sessionId, String expected, String summary) {
+        redis.execute(
+                SAVE_SUMMARY,
+                List.of(sessionKey(subject, sessionId), summaryKey(subject, sessionId)),
+                Objects.toString(expected, ""),
+                summary);
     }
 
     public String completedMetadata(String subject, String sessionId, String requestId) {
@@ -265,6 +285,10 @@ public final class ChatMemory {
 
     private String eventContextKey(String subject, String sessionId) {
         return "chat:event-context:" + subject + ':' + sessionId;
+    }
+
+    private String summaryKey(String subject, String sessionId) {
+        return "chat:summary:" + subject + ':' + sessionId;
     }
 
     public record GuestRequest(boolean started, CompletedResponse completed) {}

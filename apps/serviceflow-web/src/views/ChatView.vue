@@ -32,6 +32,7 @@ type PendingComparison = {
   comparisonId: string
   cardEventId?: string
   revision?: string
+  productList?: boolean
   targets: {
     label: string
     confirmed: ComparisonProduct | null
@@ -106,8 +107,10 @@ const latestComparisons = computed(() => {
 const cardFields: Record<string, string> = {
   product_selection_required: 'candidates',
   product_comparison: 'comparison',
+  products: 'products',
   comparison_selection_required: 'pendingComparison',
   order: 'order',
+  orders: 'orders',
   order_selection_required: 'orderCandidates',
   action_required: 'action',
   ticket: 'ticket',
@@ -429,10 +432,13 @@ function comparisonTermKey(comparison: PendingComparison, index: number) {
 function confirmedProducts(comparison: PendingComparison) {
   return comparison.targets.flatMap((target) => (target.confirmed ? [target.confirmed] : []))
 }
-function showComparisonChoices(comparison: PendingComparison, hasTable: boolean) {
+function showComparisonChoices(comparison: PendingComparison, hasResults: boolean) {
   if (latestComparisons.value.get(comparison.comparisonId) !== comparison) return false
   const active = comparison.targets.filter((target) => !target.skipped)
-  return active.length >= 2 && (!hasTable || active.some((target) => !target.confirmed))
+  return (
+    active.length >= (comparison.productList ? 1 : 2) &&
+    (!hasResults || active.some((target) => !target.confirmed))
+  )
 }
 function hasPendingComparisonTargets(comparison: PendingComparison) {
   return comparison.targets.some((target) => !target.confirmed && !target.skipped)
@@ -479,7 +485,9 @@ async function skipComparisonTarget(comparison: PendingComparison, targetIndex: 
 async function compareConfirmed(comparison: PendingComparison) {
   if (sending.value || sessionBusy.value) return
   const count = confirmedProducts(comparison).length
-  input.value = `先比较已确认的 ${count} 款商品`
+  input.value = comparison.productList
+    ? '先查看已确认的 ' + count + ' 款商品'
+    : '先比较已确认的 ' + count + ' 款商品'
   // 传比较编号表达用户的选择。实际纳入表格的商品由后端读取本次比较的快照确定。
   await send(
     undefined,
@@ -775,8 +783,24 @@ onMounted(() =>
               </tbody>
             </table>
           </div>
+          <el-card
+            v-for="product in m.products || []"
+            :key="'product-' + product.id"
+            shadow="never"
+            class="chat-result-card"
+          >
+            <router-link :to="'/products/' + product.id">{{ product.name }}</router-link>
+            <p>
+              {{ product.sku }} · {{ product.saleStatus === 'ON_SALE' ? '在售' : '停售' }} ·
+              {{ product.listPrice == null ? '暂无报价' : '¥' + product.listPrice }}
+            </p>
+            <p v-for="(value, field) in product.specs" :key="field">{{ field }} · {{ value }}</p>
+          </el-card>
           <div
-            v-if="m.pendingComparison && showComparisonChoices(m.pendingComparison, !!m.comparison)"
+            v-if="
+              m.pendingComparison &&
+              showComparisonChoices(m.pendingComparison, !!(m.comparison || m.products?.length))
+            "
             class="comparison-choices"
           >
             <p v-if="confirmedProducts(m.pendingComparison).length">
@@ -828,22 +852,38 @@ onMounted(() =>
               </div>
             </template>
             <el-button
-              v-if="confirmedProducts(m.pendingComparison).length >= 2 && !m.comparison"
+              v-if="
+                confirmedProducts(m.pendingComparison).length >=
+                  (m.pendingComparison.productList ? 1 : 2) &&
+                !m.comparison &&
+                !m.products?.length
+              "
               :disabled="sending || sessionBusy"
               @click="compareConfirmed(m.pendingComparison)"
               >{{
                 hasPendingComparisonTargets(m.pendingComparison)
-                  ? `先比较已确认的 ${confirmedProducts(m.pendingComparison).length} 款`
-                  : '重试比较'
+                  ? (m.pendingComparison.productList ? '先查看已确认的 ' : '先比较已确认的 ') +
+                    confirmedProducts(m.pendingComparison).length +
+                    ' 款'
+                  : m.pendingComparison.productList
+                    ? '重试查询'
+                    : '重试比较'
               }}</el-button
             >
           </div>
-          <el-card v-if="m.order" shadow="never"
-            ><strong>订单 {{ m.order.orderNo }}</strong>
-            <p>状态：{{ m.order.status }} · 金额：¥{{ m.order.totalAmount }}</p>
-            <RefundReview v-if="m.order.refundReview" :review="m.order.refundReview" />
-            <ReturnProgress v-if="m.order.returnRequest" :request="m.order.returnRequest" />
-            <router-link :to="{ path: '/orders', query: { orderNo: m.order.orderNo } }"
+          <el-card
+            v-for="order in m.orders ?? (m.order ? [m.order] : [])"
+            :key="order.orderNo"
+            shadow="never"
+            class="chat-result-card"
+            ><strong>订单 {{ order.orderNo }}</strong>
+            <p>状态：{{ order.status }} · 金额：¥{{ order.totalAmount }}</p>
+            <p v-if="order.shipment?.length">
+              最新物流 · {{ order.shipment[0].description }} {{ order.shipment[0].location }}
+            </p>
+            <RefundReview v-if="order.refundReview" :review="order.refundReview" />
+            <ReturnProgress v-if="order.returnRequest" :request="order.returnRequest" />
+            <router-link :to="{ path: '/orders', query: { orderNo: order.orderNo } }"
               >查看订单与退款进度</router-link
             ></el-card
           >

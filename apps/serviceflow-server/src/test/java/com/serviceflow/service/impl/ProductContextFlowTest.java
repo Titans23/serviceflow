@@ -22,6 +22,7 @@ import com.serviceflow.service.ChatSessionService;
 import com.serviceflow.service.ProductService;
 import com.serviceflow.service.impl.support.ChatEventCodec;
 import com.serviceflow.service.impl.support.ChatRequestStore;
+import com.serviceflow.service.impl.support.ConversationMemory;
 import com.serviceflow.web.sse.SseEventWriter;
 import java.util.List;
 import java.util.Map;
@@ -71,7 +72,7 @@ class ProductContextFlowTest {
         when(requests.completedMetadata(1L, "previous")).thenAnswer(call -> new ChatEventCodec(mapper)
                 .write(Map.of(
                         "contextExpiresAt",
-                                java.time.Instant.now().plusSeconds(300).toEpochMilli(),
+                                java.time.Instant.now().minusSeconds(86_400).toEpochMilli(),
                         "events",
                                 List.of(Map.of(
                                         "name",
@@ -92,8 +93,6 @@ class ProductContextFlowTest {
                 })
                 .when(requests)
                 .complete(eq(1L), anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), any());
-        when(requests.recentHistory(anyLong(), anyString()))
-                .thenReturn(List.of(Map.of("role", "ASSISTANT", "content", "上轮旧商品：iPhone 16。")));
         when(sessions.requireCustomerSession(any(), anyString())).thenReturn(1L);
         when(requests.begin(anyLong(), anyString(), anyString(), anyString()))
                 .thenReturn(new ChatRequestStore.BeginResult("execution-1", true, null));
@@ -131,11 +130,19 @@ class ProductContextFlowTest {
                 .when(ai)
                 .streamAnswer(anyString(), anyString(), any());
         service = new ChatServiceImpl(
-                memory, sessions, requests, workflow, ai, mapper, mock(AiAuditService.class), events);
+                memory,
+                sessions,
+                requests,
+                new ConversationMemory(memory, requests, ai, mapper),
+                workflow,
+                ai,
+                mapper,
+                mock(AiAuditService.class),
+                events);
     }
 
     @Test
-    void explicitSkuOverridesOldPageAndNextPronounUsesNewProduct() {
+    void explicitSkuOverridesOldPageAndNextDayPronounUsesPersistedProduct() {
         String query = "改问 SAMSUNG-S24-US-128，圆角也都算可视区吗？";
         send(query, 29L);
         verify(rag).search(query, "PRODUCT_MANUAL", List.of(30L));

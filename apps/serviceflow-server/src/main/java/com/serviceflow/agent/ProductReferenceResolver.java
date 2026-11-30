@@ -73,6 +73,14 @@ public final class ProductReferenceResolver {
             ProductView selected = find(selectedId);
             return selected == null ? unresolved(List.of(), true, false) : resolved(List.of(selected), false);
         }
+        if (reference == ProductReference.CURRENT) {
+            ProductView current = find(currentId);
+            return current == null ? unresolved(List.of(), false, false) : resolved(List.of(current), false);
+        }
+        if (reference == ProductReference.NEW && mention != null) {
+            ProductView current = comparisonWithCurrent(query) ? find(currentId) : null;
+            return named(query, mention, current, true, false);
+        }
 
         if (ProductReferenceRules.switchesProduct(query)) {
             query = ProductReferenceRules.targetClause(query);

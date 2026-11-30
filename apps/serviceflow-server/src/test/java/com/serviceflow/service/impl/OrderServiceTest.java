@@ -209,7 +209,17 @@ class OrderServiceTest {
     void listsOwnedOrdersWithOneBatchOfItemsAndAnExtraRowForTheCursor() {
         var first = order("PAID");
         var next = new OrderModels.Order(9L, "SF-1002", 7L, "PAID", BigDecimal.ONE, 0, Instant.now());
-        when(mapper.searchOwned(eq(7L), eq("耳机"), eq("headphone"), eq("PAID"), any(), any(), isNull(), eq(2), isNull()))
+        when(mapper.searchOwned(
+                        eq(7L),
+                        eq("耳机"),
+                        eq("headphone"),
+                        eq("PAID"),
+                        any(),
+                        any(),
+                        isNull(),
+                        eq(2),
+                        isNull(),
+                        eq(List.of())))
                 .thenReturn(List.of(first, next));
         when(mapper.itemsForOrders(List.of(10L)))
                 .thenReturn(List.of(new OrderModels.ItemRow(10L, "SKU", "耳机", 1, BigDecimal.ONE)));
@@ -228,20 +238,41 @@ class OrderServiceTest {
                         Instant.parse("2026-11-03T16:00:00Z"),
                         null,
                         2,
-                        null);
+                        null,
+                        List.of());
         verify(mapper, never()).items(anyLong());
     }
 
     @Test
     void supportsEmptyResultsAndOwnedCursor() {
         var query = new OrderModels.Search(" ", "", null, null);
-        when(mapper.searchOwned(eq(7L), isNull(), isNull(), isNull(), isNull(), isNull(), any(), eq(11), isNull()))
+        when(mapper.searchOwned(
+                        eq(7L),
+                        isNull(),
+                        isNull(),
+                        isNull(),
+                        isNull(),
+                        isNull(),
+                        any(),
+                        eq(11),
+                        isNull(),
+                        eq(List.of())))
                 .thenReturn(List.of());
         when(mapper.findOwnedById(10L, 7L)).thenReturn(order("PAID"));
         assertThat(service.search(7L, query, 10L, 10).items()).isEmpty();
         verify(mapper, never()).itemsForOrders(any());
         assertThatThrownBy(() -> service.search(8L, query, 10L, 10)).isInstanceOf(ResponseStatusException.class);
-        when(mapper.searchOwned(eq(7L), isNull(), isNull(), isNull(), isNull(), isNull(), isNull(), eq(11), isNull()))
+        when(mapper.searchOwned(
+                        eq(7L),
+                        isNull(),
+                        isNull(),
+                        isNull(),
+                        isNull(),
+                        isNull(),
+                        isNull(),
+                        eq(11),
+                        isNull(),
+                        eq(List.of())))
                 .thenReturn(List.of(order("PAID")));
         when(mapper.itemsForOrders(any())).thenReturn(List.of());
         assertThat(service.search(7L, query, null, 10).nextCursor()).isNull();

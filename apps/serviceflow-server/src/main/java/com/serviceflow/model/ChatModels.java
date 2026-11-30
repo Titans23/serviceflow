@@ -61,9 +61,20 @@ public final class ChatModels {
     public record PendingComparison(
             String comparisonId,
             List<ComparisonTarget> targets,
-            @JsonInclude(JsonInclude.Include.NON_NULL) String revision) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) String revision,
+            @JsonInclude(JsonInclude.Include.NON_DEFAULT) boolean productList) {
         public PendingComparison(String comparisonId, List<ComparisonTarget> targets) {
             this(comparisonId, targets, null);
+        }
+
+        public PendingComparison(String comparisonId, List<ComparisonTarget> targets, String revision) {
+            this(comparisonId, targets, revision, false);
+        }
+
+        public ComparisonProduct confirmedAt(Integer position) {
+            return position == null || position < 1 || position > targets.size()
+                    ? null
+                    : targets.get(position - 1).confirmed();
         }
     }
 
@@ -71,11 +82,24 @@ public final class ChatModels {
             String queryId, List<OrderModels.Summary> items, boolean hasMore, boolean cancellation) {}
 
     public record ConversationContext(
-            Long productId, String orderNo, OrderCandidates orders, PendingComparison comparison) {
+            Long productId,
+            String orderNo,
+            OrderCandidates orders,
+            PendingComparison comparison,
+            boolean comparisonSelectable,
+            List<String> orderNos) {
         public static final ConversationContext EMPTY = new ConversationContext(null, null, null, null);
+
+        public ConversationContext(
+                Long productId, String orderNo, OrderCandidates orders, PendingComparison comparison) {
+            this(productId, orderNo, orders, comparison, true, List.of());
+        }
     }
 
     public record ContextUpdate(String expected, String next) {}
+
+    public record ContextTurn(
+            long position, String eventId, String question, String answer, String selectionJson, String replyJson) {}
 
     public record MessageRequest(
             @NotBlank String message,

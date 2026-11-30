@@ -25,7 +25,8 @@ public interface OrderMapper {
             @Param("until") Instant until,
             @Param("cursor") OrderModels.Order cursor,
             @Param("limit") int limit,
-            @Param("orderNo") String orderNo);
+            @Param("orderNo") String orderNo,
+            @Param("productIds") List<Long> productIds);
 
     List<OrderModels.ItemRow> itemsForOrders(@Param("orderIds") List<Long> orderIds);
 

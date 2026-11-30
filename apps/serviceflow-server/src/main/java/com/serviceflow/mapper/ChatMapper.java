@@ -3,7 +3,6 @@ package com.serviceflow.mapper;
 import com.serviceflow.model.ChatModels;
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
@@ -22,8 +21,18 @@ public interface ChatMapper {
 
     List<ChatModels.Message> messages(@Param("sessionId") long sessionId);
 
-    List<Map<String, String>> recentHistory(
-            @Param("sessionId") long sessionId, @Param("clientRequestId") String clientRequestId);
+    List<ChatModels.ContextTurn> contextTurns(
+            @Param("sessionId") long sessionId,
+            @Param("clientRequestId") String clientRequestId,
+            @Param("after") long after,
+            @Param("before") Long before,
+            @Param("oldestFirst") boolean oldestFirst,
+            @Param("limit") int limit);
+
+    String conversationSummary(@Param("sessionId") long sessionId, @Param("clientRequestId") String clientRequestId);
+
+    int updateConversationSummary(
+            @Param("sessionId") long sessionId, @Param("expected") long expected, @Param("summary") String summary);
 
     EventContextRow eventContext(@Param("sessionId") long sessionId, @Param("lock") boolean lock);
 

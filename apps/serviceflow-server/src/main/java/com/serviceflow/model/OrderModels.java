@@ -23,9 +23,24 @@ public final class OrderModels {
 
     public record Item(String sku, String productName, int quantity, BigDecimal unitPrice) {}
 
-    public record Search(String keyword, String status, LocalDate from, LocalDate to, String orderNo) {
+    public record Search(
+            String keyword, String status, LocalDate from, LocalDate to, String orderNo, List<Long> productIds) {
+        public Search(String keyword, String status, LocalDate from, LocalDate to, String orderNo) {
+            this(keyword, status, from, to, orderNo, List.of());
+        }
+
         public Search(String keyword, String status, LocalDate from, LocalDate to) {
             this(keyword, status, from, to, null);
+        }
+
+        public Search withProducts(List<Long> ids) {
+            return new Search(keyword, status, from, to, orderNo, ids);
+        }
+
+        public Search duringPreviousMonth(LocalDate today) {
+            LocalDate firstOfMonth = today.withDayOfMonth(1);
+            return new Search(
+                    keyword, status, firstOfMonth.minusMonths(1), firstOfMonth.minusDays(1), orderNo, productIds);
         }
     }
 

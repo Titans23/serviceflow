@@ -1,6 +1,8 @@
 package com.serviceflow.agent;
 
+import com.serviceflow.ai.AiGateway.ProductOperation;
 import com.serviceflow.ai.AiGateway.ProductReference;
+import com.serviceflow.ai.AiGateway.ProductRouting;
 import com.serviceflow.ai.AiGateway.ProductTarget;
 import com.serviceflow.model.ChatModels;
 import com.serviceflow.model.ChatModels.ComparisonProduct;
@@ -34,29 +36,119 @@ final class ProductComparisonConversation {
             int expected,
             boolean allowSemanticMatching,
             BiConsumer<String, Object> events) {
+        return start(state, targets, expected, allowSemanticMatching, false, events);
+    }
+
+    CustomerWorkflow.Result listProducts(
+            ServiceFlowState state, List<ProductTarget> targets, BiConsumer<String, Object> events) {
+        return start(state, targets, targets.size(), true, true, events);
+    }
+
+    private CustomerWorkflow.Result start(
+            ServiceFlowState state,
+            List<ProductTarget> targets,
+            int expected,
+            boolean allowSemanticMatching,
+            boolean productList,
+            BiConsumer<String, Object> events) {
         if (targets.size() > ProductModels.MAX_CHAT_COMPARISON || expected > ProductModels.MAX_CHAT_COMPARISON) {
             // A new comparison invalidates any preceding card, even when the new request exceeds the limit.
             events.accept(ChatModels.COMPARISON_STATE, null);
-            return answer("一次最多比较 10 款商品，请缩小比较范围。");
+            return answer(productList ? "一次最多查询 10 款商品，请缩小范围。" : "一次最多比较 10 款商品，请缩小比较范围。");
         }
+        var resolved = resolveTargets(state, targets, allowSemanticMatching);
+        List<ComparisonTarget> items = new ArrayList<>();
+        addTargets(items, resolved);
+        while (items.size() < Math.max(productList ? 1 : 2, expected)) {
+            items.add(new ComparisonTarget("第 " + (items.size() + 1) + " 款商品", null, List.of()));
+        }
+        return save(
+                new PendingComparison(
+                        UUID.randomUUID().toString(),
+                        List.copyOf(items),
+                        UUID.randomUUID().toString(),
+                        productList),
+                resolved,
+                events);
+    }
+
+    CustomerWorkflow.Result amend(ServiceFlowState state, ProductRouting routing, BiConsumer<String, Object> events) {
+        var previous = state.conversation().comparison();
+        if (previous == null) return answer("请先告诉我原先想比较或查询的商品，再补充新商品。");
+        List<ComparisonTarget> items = new ArrayList<>(previous.targets());
+        boolean replace = routing.operation() == ProductOperation.REPLACE;
+        Integer position = routing.replacePosition();
+        if (replace
+                && (position == null
+                        || position < 1
+                        || position > items.size()
+                        || routing.targets().size() != 1)) {
+            return ask(previous, "请指出要替换的是清单中的哪一款，并提供新型号。", false, events);
+        }
+        if (!replace && items.size() + routing.targets().size() > ProductModels.MAX_CHAT_COMPARISON) {
+            return answer("该清单最多容纳 10 款商品，请减少新增项或指定要替换的位置。");
+        }
+        if (routing.targets().isEmpty()) return answer("请告诉我需要补充的商品型号。");
+        var resolved = resolveTargets(state, routing.targets(), true);
+        if (replace) {
+            int index = position - 1;
+            var match = resolved.getFirst();
+            var item = match.target();
+            if (match.degraded()
+                    && item.confirmed() == null
+                    && item.candidates().isEmpty()) {
+                return ask(previous, "暂时无法核对新型号，请稍后重试。", true, events);
+            }
+            var replaced = items.get(index);
+            if (item.confirmed() != null
+                    && items.stream()
+                            .filter(existing -> existing != replaced)
+                            .map(ComparisonTarget::confirmed)
+                            .filter(Objects::nonNull)
+                            .anyMatch(
+                                    product -> product.id() == item.confirmed().id())) {
+                return ask(previous, "这款商品已在清单的其他位置，请指定另一款。", false, events);
+            }
+            items.set(index, item);
+        } else {
+            addTargets(items, resolved);
+        }
+        // 只解析新增项，保留原清单和位置。提交前由会话存储核对状态引用。
+        return save(
+                new PendingComparison(
+                        previous.comparisonId(),
+                        List.copyOf(items),
+                        UUID.randomUUID().toString(),
+                        previous.productList()),
+                resolved,
+                events);
+    }
+
+    private List<TargetMatch> resolveTargets(
+            ServiceFlowState state, List<ProductTarget> targets, boolean allowSemanticMatching) {
         List<TargetMatch> resolved;
         if (allowSemanticMatching && references.semanticEnabled() && targets.size() > 1) {
             // 各商品可以并行检索。按提交顺序收集结果，候选卡位置和最终表格列仍对应原文顺序。
             try (var lookups = Executors.newVirtualThreadPerTaskExecutor()) {
                 var tasks = targets.stream()
-                        .map(target -> CompletableFuture.supplyAsync(
-                                () -> resolve(target, state.pageProductId(), true), lookups))
+                        .map(target -> CompletableFuture.supplyAsync(() -> resolve(target, state, true), lookups))
                         .toList();
                 resolved = tasks.stream().map(CompletableFuture::join).toList();
             }
         } else {
             resolved = targets.stream()
-                    .map(target -> resolve(target, state.pageProductId(), allowSemanticMatching))
+                    .map(target -> resolve(target, state, allowSemanticMatching))
                     .toList();
         }
-        boolean degraded = resolved.stream().anyMatch(TargetMatch::degraded);
+        return resolved;
+    }
+
+    private void addTargets(List<ComparisonTarget> items, List<TargetMatch> resolved) {
         var confirmed = new HashSet<Long>();
-        List<ComparisonTarget> items = new ArrayList<>();
+        items.stream()
+                .map(ComparisonTarget::confirmed)
+                .filter(Objects::nonNull)
+                .forEach(product -> confirmed.add(product.id()));
         for (TargetMatch match : resolved) {
             var item = match.target();
             if (item.confirmed() != null && !confirmed.add(item.confirmed().id())) {
@@ -64,22 +156,20 @@ final class ProductComparisonConversation {
             }
             items.add(item);
         }
-        // 用户要求比较的数量超过提取结果时，为缺少名称的商品保留可单独补充的位置。
-        while (items.size() < Math.max(2, expected)) {
-            items.add(new ComparisonTarget("第 " + (items.size() + 1) + " 款商品", null, List.of()));
-        }
-        var comparison = new PendingComparison(
-                UUID.randomUUID().toString(),
-                List.copyOf(items),
-                UUID.randomUUID().toString());
+    }
+
+    private CustomerWorkflow.Result save(
+            PendingComparison comparison, List<TargetMatch> resolved, BiConsumer<String, Object> events) {
         events.accept(ChatModels.COMPARISON_STATE, comparison);
-        return finishOrAsk(comparison, false, degraded, events);
+        return finishOrAsk(comparison, false, resolved.stream().anyMatch(TargetMatch::degraded), events);
     }
 
     CustomerWorkflow.Result continueComparison(ServiceFlowState state, BiConsumer<String, Object> events) {
         var selection = state.comparisonSelection();
         var comparison = state.conversation().comparison();
-        if (comparison == null || !comparison.comparisonId().equals(selection.comparisonId())) {
+        if (comparison == null
+                || !state.conversation().comparisonSelectable()
+                || !comparison.comparisonId().equals(selection.comparisonId())) {
             return answer("这个比较已过期或已被新的比较替换，请重新发起。");
         }
         if (selection.revision() != null && !selection.revision().equals(comparison.revision())) {
@@ -134,7 +224,7 @@ final class ProductComparisonConversation {
                 return ask(comparison, "商品目录暂时不可用，请稍后重试。", true, events);
             }
         } else {
-            match = resolve(new ProductTarget(ProductReference.NEW, term), null, true);
+            match = resolve(new ProductTarget(ProductReference.NEW, term), state, true);
             if (match.degraded()
                     && match.target().confirmed() == null
                     && match.target().candidates().isEmpty()) {
@@ -152,7 +242,7 @@ final class ProductComparisonConversation {
         var items = new ArrayList<>(comparison.targets());
         items.set(index, match.target());
         var updated = new PendingComparison(
-                comparison.comparisonId(), List.copyOf(items), UUID.randomUUID().toString());
+                comparison.comparisonId(), List.copyOf(items), UUID.randomUUID().toString(), comparison.productList());
         events.accept(ChatModels.COMPARISON_STATE, updated);
         return finishOrAsk(updated, false, match.degraded(), events);
     }
@@ -170,16 +260,26 @@ final class ProductComparisonConversation {
         int total = (int) comparison.targets().stream()
                 .filter(target -> !target.skipped())
                 .count();
-        if (total < 2) {
+        int minimum = comparison.productList() ? 1 : 2;
+        if (total < minimum) {
             events.accept("comparison_selection_required", comparison);
-            return answer("跳过后剩余商品不足 2 款，请重新发起比较。");
+            return answer(comparison.productList() ? "已跳过全部商品，请重新发起查询。" : "跳过后剩余商品不足 2 款，请重新发起比较。");
         }
         // 有待确认项时先发候选卡。用户主动选择部分比较时，仍需至少两款才能生成表格。
-        if (ids.size() < 2 || (!compareConfirmed && ids.size() < total)) {
+        if (ids.size() < minimum || (!compareConfirmed && ids.size() < total)) {
             return ask(
-                    comparison, countMessage(ids.size(), total) + (degraded ? " 部分商品暂时无法核对。" : ""), degraded, events);
+                    comparison,
+                    countMessage(ids.size(), total, comparison.productList()) + (degraded ? " 部分商品暂时无法核对。" : ""),
+                    degraded,
+                    events);
         }
         try {
+            if (comparison.productList()) {
+                events.accept("products", ids.stream().map(products::get).toList());
+                if (ids.size() < total) events.accept("comparison_selection_required", comparison);
+                String pending = ids.size() < total ? "还有 " + (total - ids.size()) + " 款待确认。" : "";
+                return new CustomerWorkflow.Result("已查到 " + ids.size() + " 款商品的目录信息。" + pending, List.of(), ids);
+            }
             var table = products.compareForChat(ids);
             events.accept("product_comparison", table);
             if (ids.size() < total) {
@@ -200,10 +300,22 @@ final class ProductComparisonConversation {
         }
     }
 
-    private TargetMatch resolve(ProductTarget target, Long currentId, boolean allowRerank) {
-        String label = target.reference() == ProductReference.CURRENT ? "当前商品" : target.mention();
+    private TargetMatch resolve(ProductTarget target, ServiceFlowState state, boolean allowRerank) {
+        String label =
+                switch (target.reference()) {
+                    case CURRENT -> "当前商品";
+                    case COLLECTION_ITEM -> "清单第 " + target.position() + " 款";
+                    default -> target.mention();
+                };
         try {
-            var resolution = references.resolveComparisonTarget(target, currentId, allowRerank);
+            if (target.reference() == ProductReference.COLLECTION_ITEM) {
+                var source = state.conversation().comparison();
+                var confirmed = source == null ? null : source.confirmedAt(target.position());
+                var product = confirmed == null ? null : references.find(confirmed.id());
+                return new TargetMatch(
+                        new ComparisonTarget(label, product == null ? null : choice(product), List.of()), false);
+            }
+            var resolution = references.resolveComparisonTarget(target, state.pageProductId(), allowRerank);
             if (resolution.resolved()) {
                 return new TargetMatch(
                         new ComparisonTarget(label, choice(resolution.products().getFirst()), List.of()), false);
@@ -221,9 +333,9 @@ final class ProductComparisonConversation {
         }
     }
 
-    private static String countMessage(int confirmed, int total) {
+    private static String countMessage(int confirmed, int total, boolean productList) {
         return "已确认 " + confirmed + " 款商品，还有 " + (total - confirmed) + " 款待确认。"
-                + (confirmed < 2 ? "请至少确认 2 款再比较。" : "可以补充待确认项，也可以先比较已确认的商品。");
+                + (productList ? "可以补充待确认项，或先查看已确认的商品。" : confirmed < 2 ? "请至少确认 2 款再比较。" : "可以补充待确认项，也可以先比较已确认的商品。");
     }
 
     private CustomerWorkflow.Result ask(

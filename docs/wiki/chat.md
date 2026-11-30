@@ -27,7 +27,13 @@
 
 文字、卡片和用户点选按同一格式组织。登录用户的事件存入 MySQL，访客的事件存入 Redis。SSE 的 `done.events`、重放和历史接口从同一份回复生成事件编号。旧版消息的卡片也能在历史中展示。
 
-会话仅保存当前订单、商品和比较状态所指向的回复。点选订单和比较候选时，后端读取当前事件，并在保存回复时核对会话版本。订单候选和比较清单可在 30 分钟内续接。升级前产生的待选卡片需要重新发起查询或比较。
+会话保存当前订单、商品和比较状态所指向的回复。点选订单和比较候选时，后端读取当前事件，并在保存回复时核对会话版本。卡片点选的有效期是 30 分钟。登录用户可以在同一会话里继续问已经确认的商品和订单，后台会重新查库。升级前产生的待选卡片需要重新发起查询或比较。
+
+## 短期记忆
+
+模型按需读取同一会话的摘要和近期完整轮次。窗口最多 10 轮，并限制历史文本长度。超出预算时优先保留最近 6 轮，将较早已提交的轮次写入摘要。摘要记录最后覆盖的 `coveredThroughEventId`，更新时校验旧游标。摘要失败时保留旧摘要和游标，本轮使用预算内的近期对话。点卡和精确编号直达业务代码时无需组装模型上下文。
+
+登录用户的摘要存 MySQL。访客的摘要及对应事件存 Redis，摘要随访客会话过期。模型从历史理解目标和限制，商品规格、订单状态和候选权限以本轮业务查询为准。
 
 ## 多商品比较
 
@@ -35,7 +41,11 @@
 
 聊天支持比较 2–10 款同类别商品，独立比较页支持 2–3 款。会话按比较编号和版本验证 `comparisonSelection`，用于选择候选、补充型号或先比较已确认的商品。部分比较后仍可继续补充，候选与对比表都支持历史展示和同请求重放。
 
+有效的模型计划区分查询、新建比较、追加和替换。追加只解析新增目标，替换使用当前清单的序号。多商品查询沿用同一套候选确认，按提及顺序展示已核验的目录信息。
+
 模型不可用时，规则按明确列出的商品逐项匹配目录。查不准的商品保留为待确认，已确认的商品可以继续比较。
+
+订单工具支持按候选位置查询多笔订单，以及按本轮商品或当前清单的已确认商品筛本人订单。上个自然月按北京时间计算。多订单详情只读状态和物流等数据，取消仍逐笔确认。
 
 ## 源码阅读入口
 
@@ -43,6 +53,7 @@
 - [ChatServiceImpl](../../apps/serviceflow-server/src/main/java/com/serviceflow/service/impl/ChatServiceImpl.java)
 - [ChatRequestStore](../../apps/serviceflow-server/src/main/java/com/serviceflow/service/impl/support/ChatRequestStore.java)
 - [ChatEventCodec](../../apps/serviceflow-server/src/main/java/com/serviceflow/service/impl/support/ChatEventCodec.java)
+- [ConversationMemory](../../apps/serviceflow-server/src/main/java/com/serviceflow/service/impl/support/ConversationMemory.java)
 - [CustomerWorkflow](../../apps/serviceflow-server/src/main/java/com/serviceflow/agent/CustomerWorkflow.java)
 - [ProductComparisonConversation](../../apps/serviceflow-server/src/main/java/com/serviceflow/agent/ProductComparisonConversation.java)
 - [SseEventWriter](../../apps/serviceflow-server/src/main/java/com/serviceflow/web/sse/SseEventWriter.java)
