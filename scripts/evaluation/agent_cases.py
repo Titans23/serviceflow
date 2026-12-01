@@ -8,6 +8,13 @@ from eval_v2 import ROOT, read_json
 
 BLUEPRINTS = ROOT / "quality/evaluation/datasets/agent-harness-v1.json"
 PACKAGES = ("retail-v1.1", "retail-official-v1")
+SUMMARY_IDS = {
+    "retail-v1.1": frozenset(("pura80", "pura80-pro", "mate70", "mate70-pro-plus", "nova14", "nova14-pro",
+                              "nova14-ultra", "mate-x6", "freebuds6", "freeclip", "phone-warranty")),
+    "retail-official-v1": frozenset(("addw4", "bonw15", "darp9", "galp6", "galp7", "gaze18", "kudu6", "lemp12",
+                                    "lemp13", "oryp11", "oryp12", "pang13", "pang14", "pang15", "serw13",
+                                    "pinephone-beta", "pinephone-pro")),
+}
 ORDER_KINDS = {
     "confirm", "reject", "pending", "expired", "unpaid", "ineligible", "foreign_order",
     "foreign_confirmation", "recovery", "replay", "switch", "inquiry", "lookup", "return", "mixed",
@@ -21,6 +28,16 @@ STYLES = (
     "把关键诉求放句尾", "先说订单或型号再提问", "略带犹豫的口吻", "省略称呼",
     "客服对话里的简短补充", "纯文字留言",
 )
+
+
+def summary_documents(package, manifest):
+    if package.name not in SUMMARY_IDS or package.resolve() != (ROOT / "data" / package.name).resolve():
+        raise ValueError("Expected one of the approved repository summary packages")
+    allowed = SUMMARY_IDS[package.name]
+    documents = [doc for doc in manifest["documents"] if doc["id"] in allowed]
+    if {doc["id"] for doc in documents} != allowed:
+        raise ValueError("The approved summary set is incomplete")
+    return documents
 
 
 def inventory():

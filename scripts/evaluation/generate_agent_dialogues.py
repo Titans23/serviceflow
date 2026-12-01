@@ -85,6 +85,7 @@ def generate_batch(model, case, count, seed, previous_reply=None):
         "inputSha256": digest(inputs), "seed": seed, "usage": result.get("usage"),
         "latencyMs": result.get("latencyMs"), "model": result.get("model"),
         "attempted": result.get("attempted", False), "reservedCny": result.get("reservedCny", 0),
+        "providerCode": result.get("providerCode"),
         "returned": len(values), "error": result.get("error"), "variants": rows,
     }
 
@@ -141,6 +142,8 @@ def summarize_batches(directory, cases, count):
         "multiTurnAccepted": sum(len(row["turns"]) > 1 for row in accepted),
         "rejections": dict(rejections),
         "modelErrors": dict(Counter(row["error"] for row in journal if row["error"])),
+        "providerCodes": dict(Counter(row["providerCode"] for row in journal if row.get("providerCode"))),
+        "reportedModels": dict(Counter(row["model"] for row in journal if row["model"])),
         "tokens": {
             key: sum((row["usage"] or {}).get(key, 0) for row in journal)
             for key in ("prompt_tokens", "completion_tokens")

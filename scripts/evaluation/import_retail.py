@@ -3,8 +3,10 @@ import argparse
 import hashlib
 from pathlib import Path
 import time
+from urllib.parse import urlsplit
 import uuid
 
+from agent_cases import summary_documents
 from eval_v2 import Client, PACKAGE, ROOT, read_json, validate_package, write_json
 
 
@@ -18,16 +20,19 @@ def multipart(fields, filename, content):
     return b''.join(parts), 'multipart/form-data; boundary=' + boundary
 
 
-def import_package(client, package, receipt_path, allow_cloud=False):
+def import_package(client, package, receipt_path, allow_cloud=False, summaries_only=False):
     validate_package(package)
     info = client.request('GET', '/actuator/info')['body'] or {}
     mode = info.get('serviceflow', {}).get('ragMode')
     if mode not in {'demo', 'cloud'} or (mode == 'cloud' and not allow_cloud):
         raise ValueError('Cloud embedding ingestion needs explicit --allow-cloud-ingestion; server mode must be verifiable.')
+    if urlsplit(client.base_url).port == 28380 and mode == 'cloud' and not summaries_only:
+        raise ValueError('The Agent API evaluation requires --summaries-only')
     receipt = read_json(receipt_path) if receipt_path.exists() else {'baseUrl': client.base_url, 'documents': {}}
     if receipt['baseUrl'] != client.base_url:
         raise ValueError('Import receipt belongs to a different instance')
     manifest = read_json(package / 'manifest.json')
+    documents = summary_documents(package, manifest) if summaries_only else manifest['documents']
     response = client.request('POST', '/admin/products/import', read_json(package / 'catalog.json'), 'admin')
     if response['status'] != 200:
         raise RuntimeError('Catalog import failed')
@@ -36,7 +41,7 @@ def import_package(client, package, receipt_path, allow_cloud=False):
     if listing['status'] != 200:
         raise RuntimeError('Cannot inspect existing knowledge versions')
     existing = {d['title']: d for d in listing['body']}
-    for document in manifest['documents']:
+    for document in documents:
         content = (package / document['file']).read_bytes()
         digest = hashlib.sha256(content).hexdigest()
         for sku in document['skus'] or [None]:
@@ -73,10 +78,11 @@ def main():
     parser.add_argument('--package', type=Path, default=PACKAGE)
     parser.add_argument('--receipt', type=Path, default=ROOT / 'quality/evaluation/reports/retail-import.json')
     parser.add_argument('--allow-cloud-ingestion', action='store_true')
+    parser.add_argument('--summaries-only', action='store_true', help='Upload reviewed summary documents only')
     parser.add_argument('--wait-seconds', type=int, default=120)
     args = parser.parse_args()
     client = Client(args.base_url)
-    receipt = import_package(client, args.package, args.receipt, args.allow_cloud_ingestion)
+    receipt = import_package(client, args.package, args.receipt, args.allow_cloud_ingestion, args.summaries_only)
     deadline = time.monotonic() + args.wait_seconds
     while True:
         rows = client.request('GET', '/admin/knowledge-documents', principal='admin')['body']

@@ -14,12 +14,12 @@
 
 | 用途 | 百炼模型 |
 | --- | --- |
-| 用户话术 | `qwen-flash-2025-07-28` |
+| 用户话术 | `qwen-flash` |
 | 被测客服 | `qwen-plus-2025-12-01` |
 | 独立裁判 | `deepseek-v4.1-flash-1017` |
 | 嵌入和重排 | `text-embedding-v4` 和 `qwen3-rerank` |
 
-正式运行仅使用批准的公开资料摘要、合成会话和合成业务状态。测试镜像从要验证的 Git 版本构建。程序记录生成和裁判 API 的请求数、Token 用量及按北京地域公开单价估算的金额，出错后停止继续派发。应用调用沿用已有单进程限额，入库和业务回放共享 320 次调用。金额估算按模型和时段核对，结算以平台账单为准。[百炼价格](https://help.aliyun.com/zh/model-studio/model-pricing) · [结构化输出](https://help.aliyun.com/zh/model-studio/qwen-structured-output)
+正式运行仅发送批准的公开资料摘要、合成会话和合成业务状态。摘要白名单包含 28 份独立资料，按 SKU 绑定后为 42 个活动文档。回放前核验活动文档的标题、SKU 和内容哈希。依赖英文手册正文的用例计作超出资料范围。程序记录生成和裁判 API 的请求数、Token 用量及按北京地域公开单价估算的金额。摘要入库和业务回放共享应用的 560 次调用限额。金额估算按模型和时段核对，结算以平台账单为准。[百炼价格](https://help.aliyun.com/zh/model-studio/model-pricing) · [结构化输出](https://help.aliyun.com/zh/model-studio/qwen-structured-output)
 
 ## 运行
 
@@ -27,10 +27,11 @@
 
 ```powershell
 $run = 'quality/evaluation/reports/agent-api-01'
-docker compose --env-file .env -p serviceflow-agent-api-eval -f deploy/agent-evaluation-compose.yml -f deploy/agent-evaluation-provider.yml up -d --build --wait
-python -B scripts/evaluation/import_retail.py --base-url http://127.0.0.1:28380/api --package data/retail-v1.1 --receipt "$run/huawei-import.json" --allow-cloud-ingestion --wait-seconds 600
-python -B scripts/evaluation/import_retail.py --base-url http://127.0.0.1:28380/api --package data/retail-official-v1 --receipt "$run/official-import.json" --allow-cloud-ingestion --wait-seconds 600
+docker compose --env-file .env -p serviceflow-agent-summary-eval -f deploy/agent-evaluation-compose.yml -f deploy/agent-evaluation-provider.yml up -d --build --wait
+python -B scripts/evaluation/import_retail.py --base-url http://127.0.0.1:28380/api --package data/retail-v1.1 --receipt "$run/huawei-import.json" --allow-cloud-ingestion --summaries-only --wait-seconds 600
+python -B scripts/evaluation/import_retail.py --base-url http://127.0.0.1:28380/api --package data/retail-official-v1 --receipt "$run/official-import.json" --allow-cloud-ingestion --summaries-only --wait-seconds 600
 python -u -B scripts/evaluation/generate_agent_dialogues.py generate --allow-provider --max-cny 0.5 --output "$run/pilot" --conditions 1 --variants 4 --workers 6
+python -u -B scripts/evaluation/review_agent_dialogues.py --allow-provider --max-cny 0.7 --generation "$run/pilot" --output "$run/pilot-review"
 python -u -B scripts/evaluation/run_agent_eval.py --ai-mode cloud --allow-provider --output "$run/trial" --dialogues "$run/pilot/dialogues.jsonl"
 python -u -B scripts/evaluation/judge_agent_eval.py controls --allow-provider --max-cny 2 --split development --output "$run/judge-dev"
 python -u -B scripts/evaluation/judge_agent_eval.py controls --allow-provider --max-cny 2 --split validation --output "$run/judge-validation"

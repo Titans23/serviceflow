@@ -3,6 +3,7 @@
 import hashlib
 import json
 from pathlib import Path
+import re
 import threading
 import time
 from urllib.error import HTTPError
@@ -12,7 +13,7 @@ from eval_v2 import ROOT
 from semantic_review import credentials
 
 REPORTS = ROOT / "quality/evaluation/reports"
-GENERATOR = "qwen-flash-2025-07-28"
+GENERATOR = "qwen-flash"
 JUDGE = "deepseek-v4.1-flash-1017"
 # CNY per million tokens, using the Beijing peak price for the judge.
 RATES = {GENERATOR: (0.15, 1.5), JUDGE: (2, 8)}
@@ -64,6 +65,7 @@ class ProviderModel:
         self.reserved_cny = 0.0
         self.stopped = False
         self.lock = threading.Lock()
+        self.next_request = 0.0
 
     def complete(self, instructions, inputs, schema, *, seed, max_tokens, temperature=0):
         if self.name == GENERATOR:
@@ -91,6 +93,9 @@ class ProviderModel:
                 return {"error": "provider_stopped", "attempted": False}
             if self.admitted >= self.max_calls or self.reserved_cny + reserve > self.max_cny:
                 return {"error": "provider_budget", "attempted": False}
+            if self.name == GENERATOR:
+                time.sleep(max(0, self.next_request - time.monotonic()))
+                self.next_request = time.monotonic() + 0.25
             self.admitted += 1
             self.reserved_cny += reserve
         started = time.monotonic()
@@ -98,11 +103,24 @@ class ProviderModel:
         try:
             with build_opener(NoRedirect()).open(request, timeout=80) as response:
                 body = json.load(response)
+        except HTTPError as error:
+            with self.lock:
+                self.stopped = True
+            code = None
+            if error.fp is not None:
+                with error:
+                    try:
+                        provider_code = json.loads(error.read(4096)).get("error", {}).get("code")
+                        if isinstance(provider_code, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", provider_code):
+                            code = provider_code
+                    except (OSError, ValueError, AttributeError):
+                        pass
+            return {"error": f"HTTP_{error.code}", "providerCode": code, "attempted": True, "reservedCny": reserve,
+                    "latencyMs": round((time.monotonic() - started) * 1000)}
         except (OSError, ValueError) as error:
             with self.lock:
                 self.stopped = True
-            return {"error": f"HTTP_{error.code}" if isinstance(error, HTTPError) else type(error).__name__,
-                    "attempted": True, "reservedCny": reserve,
+            return {"error": type(error).__name__, "attempted": True, "reservedCny": reserve,
                     "latencyMs": round((time.monotonic() - started) * 1000)}
         if not isinstance(body, dict):
             return {"error": "invalid_json", "attempted": True, "reservedCny": reserve}

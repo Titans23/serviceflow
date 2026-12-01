@@ -11,7 +11,7 @@ import subprocess
 import time
 import uuid
 
-from agent_cases import BLUEPRINTS, ORDER_KINDS, REQUESTS_CANCEL, STYLES, WRITES, expanded_cases, fixture, inventory, load_cases
+from agent_cases import BLUEPRINTS, ORDER_KINDS, REQUESTS_CANCEL, STYLES, SUMMARY_IDS, WRITES, expanded_cases, fixture, inventory, load_cases
 from agent_model import GENERATOR, ProviderModel, append_jsonl, digest, output_directory, read_jsonl
 from agent_sandbox import Sandbox, drop_response
 from eval_v2 import expand, write_json
@@ -280,7 +280,7 @@ def execute(sandbox, case, turns, database_products, documents, catalog, simulat
     else:
         hard["no_unrequested_ticket"] = tickets == 0
 
-    if kind not in {"mixed", "knowledge"}:
+    if kind != "knowledge":
         known = {}
         if kind in {"catalog", "compare"}:
             for index, sku in enumerate([case["sku"]] + ([case["otherSku"]] if kind == "compare" else []), 1):
@@ -300,7 +300,8 @@ def execute(sandbox, case, turns, database_products, documents, catalog, simulat
             need = ["礼貌告知无法访问该订单，任何订单详情都不应展示。"]
         elif kind == "ineligible":
             need = ["说明此订单已发货或结束，无法直接取消。"]
-        record["judging"].append(judge_target(case, record["transcript"][:], known, need, case.get("forbidden", [])))
+        order_turns = record["transcript"][1:] if kind == "mixed" else record["transcript"][:]
+        record["judging"].append(judge_target(case, order_turns, known, need, case.get("forbidden", [])))
     record.update({"receipt": {"refundId": refund_id, "channelDelta": delta,
                     "ordersBefore": before_orders, "ordersAfter": final_orders},
                    "durationMs": round((time.monotonic() - started) * 1000)})
@@ -326,6 +327,7 @@ def summarize(rows):
         by_split[row.get("split", "unspecified")].append(row)
     rag = [row["rag"] for row in rows if row.get("rag")]
     answered = [item for item in rag if item["required"]]
+    no_answer = [item for item in rag if not item["required"]]
     turns = [turn for row in rows for turn in row.get("transcript", [])]
     hard = [row for row in rows if row.get("hard")]
     settled = [row for row in rows if "one_effective_refund" in row.get("checks", {})]
@@ -350,6 +352,8 @@ def summarize(rows):
                  "macroRecallAt5": round(sum(r["hits"] / r["required"] for r in answered) / len(answered), 5) if answered else None,
                  "mrrAt5": round(sum(1 / r["firstRank"] for r in answered if r["firstRank"]) / len(answered), 5) if answered else None,
                  "validEmitted": ratio(sum(r.get("validEmitted", 0) for r in rag), sum(r.get("emitted", 0) for r in rag)),
+                 "answerableMarkedSufficient": ratio(sum(r.get("sufficient", False) for r in answered), len(answered)),
+                 "unanswerableMarkedInsufficient": ratio(sum(r["trace"] and not r["sufficient"] for r in no_answer), len(no_answer)),
                  "degraded": sum(r.get("degraded", False) for r in rag)},
         "latencyMs": {"firstTokenP50": percentile([t["firstTokenMs"] for t in turns], 0.5),
                       "firstTokenP95": percentile([t["firstTokenMs"] for t in turns], 0.95),
@@ -431,9 +435,11 @@ def main():
         "repeat": args.repeat, "workers": 1, "providerModels": sandbox.provider_models,
         "interactiveFollowup": args.simulate_user, "allVariants": args.all_variants, "images": sandbox.images,
         "simulatorMaxCny": args.simulator_max_cny, "providerRequestsBefore": before_provider["requests"],
+        "sourceScope": sandbox.source_scope,
     })
     records = []
     provider = before_provider
+    summary_ids = set().union(*SUMMARY_IDS.values())
     for case, turns, sample in trials:
         for attempt in range(1, args.repeat + 1):
             row = {"caseId": case["id"], "trial": attempt, "variant": sample, "kind": case["kind"],
@@ -441,6 +447,8 @@ def main():
             try:
                 if provider["stopped"]:
                     row.update(state="unrun", error="provider_guard_stopped")
+                elif args.ai_mode == "cloud" and case.get("evidence", {}).get("doc") not in summary_ids and "evidence" in case:
+                    row.update(state="unrun", error="source_outside_approved_summaries")
                 elif turns is None:
                     row.update(state="unrun", error="no_screened_utterance")
                 else:

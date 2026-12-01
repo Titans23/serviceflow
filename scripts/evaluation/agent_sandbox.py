@@ -4,22 +4,25 @@ from datetime import datetime
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from pathlib import PurePosixPath
 import re
 import secrets
 import subprocess
 import threading
 import uuid
 
-from eval_v2 import Client, ROOT
+from agent_cases import PACKAGES, summary_documents
+from agent_model import digest
+from eval_v2 import Client, ROOT, read_json
 from cloud_business_recovery import budget_count
 from prepare_v2_fixtures import prepare, sql_string
 
-PROJECT = "serviceflow-agent-api-eval"
+PROJECT = "serviceflow-agent-summary-eval"
 DATABASE = "serviceflow_eval_agent_api"
 COLLECTION = "serviceflow_agent_api_eval_v1"
 API = "http://127.0.0.1:28380/api"
 COMPOSE = ["docker", "compose", "-p", PROJECT, "-f", str(ROOT / "deploy/agent-evaluation-compose.yml")]
-PROVIDER_LIMIT = 320
+PROVIDER_LIMIT = 560
 
 
 def drop_response(callback, observer_id):
@@ -79,6 +82,7 @@ class Sandbox:
         if self.mysql("SELECT DATABASE();") != DATABASE:
             raise ValueError("Wrong MySQL database")
         self.provider_models = self.check_provider() if ai_mode == "cloud" else {}
+        self.source_scope = self.check_summary_corpus() if ai_mode == "cloud" else None
 
     def check_provider(self):
         state = json.loads(subprocess.check_output(["docker", "inspect", self.server], encoding="utf-8"))[0]
@@ -100,6 +104,35 @@ class Sandbox:
                 or state["HostConfig"]["RestartPolicy"]["Name"] != "no"):
             raise ValueError("Unexpected DashScope model or budget configuration")
         return models
+
+    def check_summary_corpus(self):
+        expected = {}
+        for name in PACKAGES:
+            package = ROOT / "data" / name
+            for doc in summary_documents(package, read_json(package / "manifest.json")):
+                sha = digest((package / doc["file"]).read_bytes())
+                for sku in doc["skus"] or [None]:
+                    title = f"{doc['title']}/{sku}" if sku else doc["title"]
+                    expected[title] = (sku, sha)
+        data = self.mysql(
+            "SELECT JSON_OBJECT('title',d.title,'sku',p.sku,'storage',v.storage_path,'status',v.status) "
+            "FROM knowledge_document d LEFT JOIN product p ON p.id=d.product_id "
+            "LEFT JOIN knowledge_document_version v ON v.id=d.active_version_id ORDER BY d.title;"
+        )
+        rows = [json.loads(line) for line in data.splitlines()]
+        if len(rows) != len(expected) or {row["title"] for row in rows} != expected.keys():
+            raise ValueError("The isolated corpus must contain exactly the approved summaries")
+        paths = []
+        for row in rows:
+            path = PurePosixPath(row["storage"] or "")
+            if (row["status"] != "READY" or expected[row["title"]][0] != row["sku"]
+                    or not path.is_relative_to("/data/uploads") or ".." in path.parts):
+                raise ValueError("Summary version, SKU, or storage path mismatch")
+            paths.append(str(path))
+        actual = self.exec("server", "sha256sum", "--", *paths).splitlines()
+        if [line.split()[0] for line in actual] != [expected[row["title"]][1] for row in rows]:
+            raise ValueError("Summary file content differs from the approved corpus")
+        return {"name": "approved-summaries", "activeDocuments": len(rows), "sha256": digest(expected)}
 
     def provider_state(self):
         if self.ai_mode != "cloud":

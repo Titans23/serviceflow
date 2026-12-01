@@ -10,9 +10,10 @@ from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from agent_cases import describe, expanded_cases, fixture, load_cases
+from agent_cases import PACKAGES, describe, expanded_cases, fixture, load_cases, summary_documents
 from agent_judge_controls import controls
 from agent_model import GENERATOR, ProviderModel, append_jsonl
+from eval_v2 import ROOT, read_json
 from generate_agent_dialogues import screen
 from judge_agent_eval import DIMENSIONS, calibration_summary, live_summary, passed, validated, weighted_kappa
 from prepare_v2_fixtures import prepare
@@ -20,6 +21,15 @@ from run_agent_eval import select_turns, summarize
 
 
 class AgentHarnessTest(unittest.TestCase):
+    def test_cloud_corpus_allows_only_reviewed_summary_documents(self):
+        documents = []
+        for name in PACKAGES:
+            package = ROOT / "data" / name
+            documents += summary_documents(package, read_json(package / "manifest.json"))
+        self.assertEqual(len(documents), 28)
+        self.assertEqual(sum(len(doc["skus"]) or 1 for doc in documents), 42)
+        self.assertFalse(any(doc["id"].endswith("-handbook-en") for doc in documents))
+
     def test_blueprints_and_expansion_keep_families_disjoint(self):
         cases = load_cases()
         self.assertEqual(describe(cases)["blueprints"], 50)
