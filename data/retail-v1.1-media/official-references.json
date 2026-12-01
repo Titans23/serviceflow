@@ -1,0 +1,106 @@
+{
+  "retrievedOn": "2026-12-01",
+  "publisher": "华为消费者业务",
+  "type": "官方规格页产品渲染图",
+  "localDirectory": "local-datasets/retail-v1.1-media/official-renders/",
+  "usage": "本地来源参考。公开分发及提交第三方模型的许可尚未核实。容量沿用目录，同型号各容量共享外观图。",
+  "termsUrl": "https://consumer.huawei.com/cn/legal/terms-of-use/",
+  "models": [
+    {
+      "model": "HUAWEI Pura 80",
+      "documentId": "pura80",
+      "skus": [
+        "HUAWEI-PURA80-12-256",
+        "HUAWEI-PURA80-12-512",
+        "HUAWEI-PURA80-12-1TB"
+      ],
+      "sourcePage": "https://consumer.huawei.com/cn/phones/pura80/specs/",
+      "images": [
+        {
+          "color": "丝绒金",
+          "url": "https://consumer.huawei.com/content/dam/huawei-cbg-site/cn/mkt/pdp/phones/pura80/specs/velvet-gold.png",
+          "file": "pura80-velvet-gold.png",
+          "width": 290,
+          "height": 800,
+          "bytes": 188379,
+          "sha256": "7cb704fd9245a4e1b7509ff64ad7b37fd0e0ba0e6e201ce935071c77af01392c"
+        },
+        {
+          "color": "丝绒绿",
+          "url": "https://consumer.huawei.com/content/dam/huawei-cbg-site/cn/mkt/pdp/phones/pura80/specs/velvet-green.png",
+          "file": "pura80-velvet-green.png",
+          "width": 290,
+          "height": 800,
+          "bytes": 182116,
+          "sha256": "c4f33ed92e4a949f02911665ab3020997526cb6f37781dbdd90bc76d5ead8783"
+        },
+        {
+          "color": "丝绒白",
+          "url": "https://consumer.huawei.com/content/dam/huawei-cbg-site/cn/mkt/pdp/phones/pura80/specs/velvet-white.png",
+          "file": "pura80-velvet-white.png",
+          "width": 290,
+          "height": 800,
+          "bytes": 97187,
+          "sha256": "d41338626b415878a9e1d618f9ff86c613df3b6851e8b51d7199b6cfbf031994"
+        },
+        {
+          "color": "丝绒黑",
+          "url": "https://consumer.huawei.com/content/dam/huawei-cbg-site/cn/mkt/pdp/phones/pura80/specs/velvet-black.png",
+          "file": "pura80-velvet-black.png",
+          "width": 290,
+          "height": 800,
+          "bytes": 133155,
+          "sha256": "837a1bc9f51d8ef73d12b9131cae72b6a80ec8b9d72088ff338abd52737abc05"
+        }
+      ]
+    },
+    {
+      "model": "HUAWEI Mate 70",
+      "documentId": "mate70",
+      "skus": [
+        "HUAWEI-MATE70-12-256",
+        "HUAWEI-MATE70-12-512",
+        "HUAWEI-MATE70-12-1TB"
+      ],
+      "sourcePage": "https://consumer.huawei.com/cn/phones/mate70/specs/",
+      "images": [
+        {
+          "color": "云杉绿",
+          "url": "https://consumer.huawei.com/content/dam/huawei-cbg-site/cn/mkt/pdp/phones/mate70/specs/green.png",
+          "file": "mate70-green.png",
+          "width": 300,
+          "height": 800,
+          "bytes": 239211,
+          "sha256": "f079c271ede5dec7a54eaf9d895732d290524887462ff0bb943102094ac059f1"
+        },
+        {
+          "color": "风信紫",
+          "url": "https://consumer.huawei.com/content/dam/huawei-cbg-site/cn/mkt/pdp/phones/mate70/specs/purple.png",
+          "file": "mate70-purple.png",
+          "width": 300,
+          "height": 800,
+          "bytes": 238401,
+          "sha256": "bf3bed51e38e68b29473a5bda54f56e91ef6a200a224bad22aae95326a81d480"
+        },
+        {
+          "color": "雪域白",
+          "url": "https://consumer.huawei.com/content/dam/huawei-cbg-site/cn/mkt/pdp/phones/mate70/specs/white.png",
+          "file": "mate70-white.png",
+          "width": 300,
+          "height": 800,
+          "bytes": 218491,
+          "sha256": "c4f7085aa1af8d24b376e1a5ae817cd4038dee539ab6259bfaee04ec8d25e2f5"
+        },
+        {
+          "color": "曜石黑",
+          "url": "https://consumer.huawei.com/content/dam/huawei-cbg-site/cn/mkt/pdp/phones/mate70/specs/black.png",
+          "file": "mate70-black.png",
+          "width": 300,
+          "height": 800,
+          "bytes": 235998,
+          "sha256": "78fe1b42f9af4a8c0cbe259f542280cdb7b3e1080f57916a19ddcc8cb95972c0"
+        }
+      ]
+    }
+  ]
+}

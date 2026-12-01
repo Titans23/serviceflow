@@ -12,4 +12,6 @@
 
 Pura 80 普通版及 Mate 70 普通版的 6 个 SKU 登记在 `missingImages`。前者检索到的近似图片属于其他版本，后者的候选照片为多机展台。两组均保留空缺。
 
+这 6 个 SKU 另有华为官网的产品渲染图。Pura 80、Mate 70 各取官方规格页四种配色，8 个原始 PNG 已保存到本地 `local-datasets/retail-v1.1-media/official-renders/`。每个颜色共享同型号的三个容量 SKU，图片可用于查外观，容量请查商品目录。索引逐图列出源地址、尺寸和 SHA-256。公开仓库只收录索引，图片的再分发与第三方模型使用权限待核实。[官方图索引](official-references.json) · [Pura 80 规格页](https://consumer.huawei.com/cn/phones/pura80/specs/) · [Mate 70 规格页](https://consumer.huawei.com/cn/phones/mate70/specs/)
+
 在仓库根目录执行 `python -B scripts/evaluation/validate_retail_media.py data/retail-v1.1-media` 可离线检查图片字节、来源字段及 SKU、手册的关联。
