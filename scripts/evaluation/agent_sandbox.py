@@ -11,7 +11,7 @@ import subprocess
 import threading
 import uuid
 
-from agent_cases import PACKAGES, summary_documents
+from agent_cases import PACKAGES, SUMMARY_CORPUS_SHA256, approved_summary_files
 from agent_model import digest
 from eval_v2 import Client, ROOT, read_json
 from cloud_business_recovery import budget_count
@@ -93,6 +93,7 @@ class Sandbox:
             "OPENAI_RERANKER_BASE_URL": "https://dashscope.aliyuncs.com/api/v1",
             "SERVICEFLOW_EVALUATION_PROVIDER_BUDGET_ENABLED": "true",
             "SERVICEFLOW_EVALUATION_STOP_ON_PROVIDER_FAILURE": "true",
+            "SERVICEFLOW_EVALUATION_APPROVED_SUMMARY_FILE": "/config/agent-summary-sha256.txt",
         }
         models = {
             "OPENAI_MODEL": "qwen-plus-2025-12-01",
@@ -111,11 +112,13 @@ class Sandbox:
         expected = {}
         for name in PACKAGES:
             package = ROOT / "data" / name
-            for doc in summary_documents(package, read_json(package / "manifest.json")):
-                sha = digest((package / doc["file"]).read_bytes())
+            for doc, content in approved_summary_files(package, read_json(package / "manifest.json")):
+                sha = digest(content)
                 for sku in doc["skus"] or [None]:
                     title = f"{doc['title']}/{sku}" if sku else doc["title"]
                     expected[title] = (sku, sha)
+        if digest(expected) != SUMMARY_CORPUS_SHA256:
+            raise ValueError("Summary names, SKU links or checksums differ from the frozen corpus")
         data = self.mysql(
             "SELECT JSON_OBJECT('title',d.title,'sku',p.sku,'storage',v.storage_path,'status',v.status) "
             "FROM knowledge_document d LEFT JOIN product p ON p.id=d.product_id "
@@ -134,7 +137,7 @@ class Sandbox:
         actual = self.exec("server", "sha256sum", "--", *paths).splitlines()
         if [line.split()[0] for line in actual] != [expected[row["title"]][1] for row in rows]:
             raise ValueError("Summary file content differs from the approved corpus")
-        return {"name": "approved-summaries", "activeDocuments": len(rows), "sha256": digest(expected)}
+        return {"name": "approved-summaries", "activeDocuments": len(rows), "sha256": SUMMARY_CORPUS_SHA256}
 
     def provider_state(self):
         if self.ai_mode != "cloud":

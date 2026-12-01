@@ -62,7 +62,7 @@ VALIDATION_KNOWLEDGE = [
 
 
 def controls(split):
-    _, documents = inventory()
+    _, documents = inventory(summaries_only=True)
     offset = 0 if split == "development" else 10
     styles = ("", "我再确认一下，", "请问一下，", "麻烦核对下，", "告诉我实际情况，")
     for example in range(10):

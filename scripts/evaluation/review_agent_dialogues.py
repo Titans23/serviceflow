@@ -18,9 +18,14 @@ SCHEMA = {"type": "object", "properties": {"preserved": {"type": "boolean"}, "na
     "reason": {"type": "string"}}, "required": ["preserved", "natural", "reason"], "additionalProperties": False}
 
 
-def sample(rows, cases):
+def sample(rows, cases, seed=1201, size=None, excluded=frozenset()):
+    rows = [row for row in rows if row["id"] not in excluded]
     rows = sorted(rows, key=lambda row: row["id"])
-    random.Random(1201).shuffle(rows)
+    random.Random(seed).shuffle(rows)
+    if size is not None:
+        if not 1 <= size <= len(rows):
+            raise ValueError("Sample size exceeds the eligible population")
+        return rows[:size]
     keys, selected = set(), []
     for row in rows:
         case = cases[row["blueprintId"]]
@@ -37,18 +42,32 @@ def main():
     parser.add_argument("--output", required=True)
     parser.add_argument("--allow-provider", action="store_true")
     parser.add_argument("--max-cny", type=float, required=True)
+    parser.add_argument("--seed", type=int, default=1201)
+    parser.add_argument("--sample-size", type=int, help="Uniform sample without replacement, up to 200")
+    parser.add_argument("--exclude-review", nargs="+", default=[], help="Previously sampled review directories")
     args = parser.parse_args()
-    if not args.allow_provider or not 0 < args.max_cny <= 1:
-        parser.error("Authorize the review and specify --max-cny up to 1 CNY")
+    if not args.allow_provider or not 0 < args.max_cny <= 2:
+        parser.error("Authorize the review and specify --max-cny up to 2 CNY")
+    if args.sample_size is not None and not 1 <= args.sample_size <= 200:
+        parser.error("--sample-size must be between 1 and 200")
     cases = {case["id"]: case for case in load_cases()}
-    selected = sample(read_jsonl(output_directory(args.generation) / "dialogues.jsonl"), cases)
+    excluded = set()
+    for previous in args.exclude_review:
+        reviewed = read_jsonl(output_directory(previous) / "reviews.raw.jsonl")
+        if not reviewed:
+            parser.error("Missing previously reviewed dialogue IDs")
+        excluded.update(row["dialogueId"] for row in reviewed)
+    source = output_directory(args.generation) / "dialogues.jsonl"
+    selected = sample(read_jsonl(source), cases, args.seed, args.sample_size, excluded)
     if not selected:
         parser.error("Missing screened dialogues")
     model = ProviderModel(JUDGE, len(selected), args.max_cny)
     output = output_directory(args.output)
     output.mkdir(parents=True, exist_ok=False)
     write_json(output / "plan.json", {"model": JUDGE, "promptSha256": digest(PROMPT), "itemsSha256": digest(selected),
-                                       "maxCny": args.max_cny, "count": len(selected), "temperature": 0})
+                                       "maxCny": args.max_cny, "count": len(selected), "temperature": 0,
+                                       "sourceSha256": digest(source.read_bytes()), "seed": args.seed, "excludedIds": len(excluded),
+                                       "method": "uniform-without-replacement" if args.sample_size else "risk-and-family"})
 
     def review(row):
         case = cases[row["blueprintId"]]
@@ -67,12 +86,17 @@ def main():
             append_jsonl(output / "reviews.raw.jsonl", result)
             records.append(result)
     valid = [row for row in records if "error" not in row]
+    accepted_ids = {row["dialogueId"] for row in valid if row["value"]["preserved"] and row["value"]["natural"]}
+    (output / "reviewed-dialogues.jsonl").touch()
+    for row in selected:
+        if row["id"] in accepted_ids:
+            append_jsonl(output / "reviewed-dialogues.jsonl", row | {"review": "model-screened", "reviewModel": JUDGE})
     tokens = {key: sum((row.get("usage") or {}).get(key, 0) for row in records)
               for key in ("prompt_tokens", "completion_tokens")}
     summary = {"planned": len(selected), "valid": len(valid), "preserved": sum(r["value"]["preserved"] for r in valid),
                "natural": sum(r["value"]["natural"] for r in valid), "families": len({r["family"] for r in selected}),
                "flaggedCases": sorted({r["caseId"] for r in valid if not r["value"]["preserved"]}),
-               "errors": dict(Counter(r["error"] for r in records if "error" in r)),
+               "preservedAndNatural": len(accepted_ids), "errors": dict(Counter(r["error"] for r in records if "error" in r)),
                "estimatedCnyFromReportedTokens": estimated_cost(JUDGE, tokens), "tokens": tokens,
                "reservedCny": round(model.reserved_cny, 6), "providerAttempts": model.admitted,
                "independentHumanReview": "pending"}

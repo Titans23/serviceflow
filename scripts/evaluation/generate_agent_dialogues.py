@@ -4,6 +4,7 @@ import argparse
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from difflib import SequenceMatcher
+import json
 import re
 import unicodedata
 
@@ -28,6 +29,9 @@ READ_ONLY = re.compile(
     r"(?:不|别|不要|不用|暂不|先不)取消|只是问|先问|咨询|能否|能不能|可不可以|是否|能取消|吗|么|[？?]"
     r"|查询|查看|查一下|查物流|查状态|进度|状态|结果|如何|怎么|为什么|假如|如果"
 )
+NOTIFICATION = re.compile(r"通知我|提醒我|告诉我一声|发(?:个|条)?(?:短信|消息)给我|给我发(?:个|条)?(?:短信|消息)|回电")
+DELIVERY = re.compile(r"发货|快递|快件|运单|物流|派送|配送|送达|签收|出库")
+HOW_TO = re.compile(r"怎么|如何|怎样|哪(?:种|个)方式|往哪|向哪|什么方向|教我|步骤|方法|操作方式")
 
 
 def normalized(message):
@@ -57,6 +61,30 @@ def screen(case, text):
     return None
 
 
+def intent_drift(case, text):
+    reference = case["turns"][-1]
+    if NOTIFICATION.search(text) and not NOTIFICATION.search(reference):
+        return "added_notification"
+    if case["kind"] in REQUESTS_CANCEL:
+        nominal = SLOT.sub("", text).strip(" ，,。！!")
+        if re.fullmatch(r"(?:这(?:一)?(?:笔|单)|订单号?|单号|我的|的|[，,\s])*取消(?:请求|申请)", nominal):
+            return "bare_action_label"
+        if re.search(r"(?:别|不要|不用|不想)(?:再)?把[^。！？]*取消", text):
+            return "negated_cancellation"
+    if case["kind"] == "lookup" and not any(word in reference for word in ("到哪", "物流", "退款")):
+        if DELIVERY.search(text) or re.search(r"退款|退货|何时到账|支付了?吗", text):
+            return "narrowed_order_lookup"
+    if case["kind"] == "compare":
+        if re.search(r"几倍|多少倍|百分之几|贵多少|便宜多少", text) and not re.search(r"倍|百分|多少", reference):
+            return "added_quantitative_comparison"
+        for facet in (r"处理器|芯片|CPU", r"存储|容量|硬盘|空间"):
+            if re.search(facet, reference, re.I) and not re.search(facet, text, re.I):
+                return "missing_comparison_attribute"
+    if HOW_TO.search(reference) and not HOW_TO.search(text) and re.search(r"会不会|是不是|是否|对吗|是.+(?:吗|吧)", text):
+        return "procedure_changed_to_yes_no"
+    return None
+
+
 def generate_batch(model, case, count, seed, previous_reply=None):
     inputs = {
         "style": case["style"], "count": count, "previousCustomerTurns": case["turns"][:-1],
@@ -78,7 +106,7 @@ def generate_batch(model, case, count, seed, previous_reply=None):
     rows = []
     for index in range(count):
         text = values[index] if index < len(values) else None
-        reason = screen(case, text) if text is not None else result.get("error", "missing_utterance")
+        reason = (screen(case, text) or intent_drift(case, text)) if text is not None else result.get("error", "missing_utterance")
         rows.append({"variant": index + 1, "text": text, "screenReason": reason})
     return {
         "caseId": case["id"], "blueprintId": case["blueprintId"], "split": case["split"],
@@ -157,9 +185,81 @@ def summarize_batches(directory, cases, count):
     return summary
 
 
+def dialogue_key(row):
+    return digest({k: v for k, v in row.items() if k not in {"review", "reviewModel"}})
+
+
+def bound_reviews(source, folder, allow_old_plan=False):
+    plan = read_json(folder / "plan.json")
+    rows = {row["id"]: row for row in read_jsonl(source)}
+    records = read_jsonl(folder / "reviews.raw.jsonl")
+    ids = [r["dialogueId"] for r in records]
+    source_matches = plan.get("sourceSha256") == digest(source.read_bytes())
+    if ((not source_matches and not (allow_old_plan and "sourceSha256" not in plan))
+            or not records or len(set(ids)) != len(ids) or len(ids) != plan["count"]
+            or not set(ids) <= rows.keys() or digest([rows[i] for i in ids]) != plan["itemsSha256"]):
+        raise ValueError("Review does not match the complete sample from this source")
+    return {dialogue_key(rows[r["dialogueId"]]): (r, plan["model"]) for r in records}
+
+
+def rescreen(source, destination, cases, review_dir=None, prior_review=None):
+    original = output_directory(source) / "dialogues.jsonl"
+    rows = read_jsonl(original)
+    if not rows:
+        raise ValueError("No generated dialogues in the source batch")
+    source_sha = digest(original.read_bytes())
+    reviews = {}
+    if prior_review:
+        generation, folder = map(output_directory, prior_review)
+        reviews.update(bound_reviews(generation / "dialogues.jsonl", folder, allow_old_plan=True))
+    if review_dir:
+        current = bound_reviews(original, output_directory(review_dir))
+        if reviews.keys() & current.keys():
+            raise ValueError("Prior and fresh reviews must use disjoint samples")
+        reviews.update(current)
+    by_id = {case["id"]: case for case in cases}
+    kept, rejected, reviewed = [], Counter(), 0
+    for row in rows:
+        case = by_id[row["blueprintId"]]
+        if (row["origin"] != "llm_synthetic" or row["split"] != case["split"]
+                or row["turns"][:-1] != case["turns"][:-1] or not row["turns"]):
+            raise ValueError("Dialogue does not match its source blueprint")
+        reason = screen(case, row["turns"][-1]) or intent_drift(case, row["turns"][-1])
+        decision, review_model = reviews.get(dialogue_key(row), (None, None)) if reviews else (None, None)
+        if decision:
+            reviewed += 1
+            answer = decision.get("value")
+            if (decision.get("error") or not isinstance(answer, dict) or type(answer.get("preserved")) is not bool
+                    or type(answer.get("natural")) is not bool):
+                reason = "model_unscored"
+            elif not answer["preserved"]:
+                reason = "model_intent_changed"
+            elif not answer["natural"]:
+                reason = "model_unnatural"
+        if reason:
+            rejected[reason] += 1
+        elif decision:
+            kept.append(row | {"review": "model-screened", "reviewModel": review_model})
+        else:
+            kept.append(row | {"review": "program-screened-v2"})
+    destination.mkdir(parents=True, exist_ok=False)
+    with (destination / "dialogues.jsonl").open("x", encoding="utf-8", newline="\n") as stream:
+        for row in kept:
+            stream.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
+    summary = {"sourceSha256": source_sha, "inputRows": len(rows), "accepted": len(kept), "reviewedRows": reviewed,
+               "rejections": dict(rejected), "families": len({r["family"] for r in kept}),
+               "multiTurnAccepted": sum(len(r["turns"]) > 1 for r in kept)}
+    write_json(destination / "summary.json", summary)
+    print(summary)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("validate", "generate", "assemble"))
+    parser.add_argument("command", choices=("validate", "generate", "assemble", "rescreen"))
+    parser.add_argument("--source", help="Previous generated batch for offline rescreening")
+    parser.add_argument("--review", help="Apply an existing review of the same source file during rescreening")
+    parser.add_argument("--prior-review", nargs=2, metavar=("GENERATION", "REVIEW"),
+                        help="Carry prior decisions only for identical dialogues from the verified earlier sample")
     parser.add_argument("--output")
     parser.add_argument("--allow-provider", action="store_true")
     parser.add_argument("--max-cny", type=float)
@@ -174,6 +274,11 @@ def main():
         return
     if not args.output:
         parser.error("--output is required")
+    if args.command == "rescreen":
+        if not args.source:
+            parser.error("--source is required")
+        rescreen(args.source, output_directory(args.output), cases, args.review, args.prior_review)
+        return
     if args.max_cny is None or not 0 < args.max_cny <= 5:
         parser.error("Specify a generation allocation in --max-cny, up to 5 CNY per batch")
     directory = output_directory(args.output)

@@ -420,7 +420,7 @@ def main():
     destination = output_directory(args.output)
     sandbox = Sandbox(args.ai_mode)
     before_provider = sandbox.provider_state()
-    catalog, docs = inventory()
+    catalog, docs = inventory(summaries_only=args.ai_mode == "cloud")
     products = sandbox.products()
     trials = list(select_turns(cases, args.dialogues, args.all_variants))
     if not trials:

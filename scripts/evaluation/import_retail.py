@@ -6,7 +6,7 @@ import time
 from urllib.parse import urlsplit
 import uuid
 
-from agent_cases import summary_documents
+from agent_cases import approved_summary_files
 from eval_v2 import Client, PACKAGE, ROOT, read_json, validate_package, write_json
 
 
@@ -32,7 +32,9 @@ def import_package(client, package, receipt_path, allow_cloud=False, summaries_o
     if receipt['baseUrl'] != client.base_url:
         raise ValueError('Import receipt belongs to a different instance')
     manifest = read_json(package / 'manifest.json')
-    documents = summary_documents(package, manifest) if summaries_only else manifest['documents']
+    documents = approved_summary_files(package, manifest) if summaries_only else (
+        (doc, (package / doc['file']).read_bytes()) for doc in manifest['documents']
+    )
     response = client.request('POST', '/admin/products/import', read_json(package / 'catalog.json'), 'admin')
     if response['status'] != 200:
         raise RuntimeError('Catalog import failed')
@@ -41,8 +43,7 @@ def import_package(client, package, receipt_path, allow_cloud=False, summaries_o
     if listing['status'] != 200:
         raise RuntimeError('Cannot inspect existing knowledge versions')
     existing = {d['title']: d for d in listing['body']}
-    for document in documents:
-        content = (package / document['file']).read_bytes()
+    for document, content in documents:
         digest = hashlib.sha256(content).hexdigest()
         for sku in document['skus'] or [None]:
             title = document['title'] + (f'/{sku}' if sku else '')

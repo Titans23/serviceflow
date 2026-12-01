@@ -21,6 +21,8 @@
 
 正式运行仅发送批准的公开资料摘要、合成会话和合成业务状态。摘要白名单包含 28 份独立资料，按 SKU 绑定后为 42 个活动文档。回放前核验活动文档的标题、SKU 和内容哈希。依赖英文手册正文的用例计作超出资料范围。程序记录生成和裁判 API 的请求数、Token 用量及按北京地域公开单价估算的金额。摘要入库和业务回放共享应用的 560 次调用限额。金额估算按模型和时段核对，结算以平台账单为准。[百炼价格](https://help.aliyun.com/zh/model-studio/model-pricing) · [结构化输出](https://help.aliyun.com/zh/model-studio/qwen-structured-output)
 
+云评测从[已核验的摘要校验和](datasets/agent-summary-sha256.txt)读取内容范围。导入器在首个写入前校验整批摘要，消费者在删除旧向量或调用嵌入服务前核对文件名和实际字节。受限运行的裁判对照题也从这份快照读取证据。
+
 ## 运行
 
 在仓库根目录用 PowerShell 执行。`agent-evaluation-compose.yml` 默认运行离线 Demo。获得数据和费用授权后叠加 `agent-evaluation-provider.yml`，由项目 `.env` 提供百炼凭据。使用同一个 Compose 项目导入资料及回放，保持服务进程和调用计数连续。单次只运行一个业务回放。
@@ -39,3 +41,16 @@ python -u -B scripts/evaluation/judge_agent_eval.py live --allow-provider --max-
 ```
 
 扩大生成时应先抽审试点，使用新的输出子目录并设置 `--conditions 20 --variants 10`。守卫停止后，记录已用调用并保留批次结果。诊断后分段恢复时将 `SERVICEFLOW_AGENT_PROVIDER_LIMIT` 设为本批次剩余次数。查看 `plan.json`、`summary.json` 和各项分母。回放只使用 Git 忽略的 `quality/evaluation/reports/` 保存逐轮对话、运行证据、样本和模型评分理由。
+
+## 复用已生成的语料
+
+以下命令从已有的 `$run/bulk` 创建新版本。第一步离线检查新增通知、操作步骤被改成是非问句、笼统查询被收窄等偏差。第二步须在已批准的百炼额度内执行，按冻结种子从此前未抽查的编号中等概率抽样。最后一步将抽审结果与同一来源文件的 SHA-256 对齐，移出已知误例，逐条标明审核状态。
+
+```powershell
+python -B scripts/evaluation/generate_agent_dialogues.py rescreen --source "$run/bulk" --output "$run/rescreened"
+python -B scripts/evaluation/review_agent_dialogues.py --generation "$run/rescreened" --output "$run/fresh-review" --sample-size 100 --seed 1202 --exclude-review "$run/pilot-review" "$run/bulk-review" --allow-provider --max-cny 1.2
+python -B scripts/evaluation/generate_agent_dialogues.py rescreen --source "$run/rescreened" --review "$run/fresh-review" --prior-review "$run/bulk" "$run/bulk-review" --output "$run/release"
+python -B scripts/evaluation/judge_agent_eval.py blind --split validation --output "$run/blind-review"
+```
+
+盲评包的两份评分表使用相同匿名编号和不同顺序。协调员将评分表与量表分别交给两人，独立收回评分后再按编号核对分歧。发布报告须区分模型对项目预编写标签的一致性和真正的人工一致性。

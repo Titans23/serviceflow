@@ -129,12 +129,19 @@ class ProviderModel:
                   "model": body.get("model")}
         try:
             choice = body["choices"][0]
-            if choice["finish_reason"] == "length":
-                return result | {"error": "output_limit"}
-            parsed = json.loads(choice["message"]["content"])
+            finish = choice["finish_reason"]
+            if finish not in {"stop", "length"}:
+                return result | {"error": "incomplete_completion"}
+            content = choice["message"]["content"]
+            try:
+                parsed = json.loads(content)
+            except (TypeError, ValueError):
+                if finish == "length":
+                    return result | {"error": "output_limit"}
+                raise
             if not isinstance(parsed, dict):
                 raise ValueError("Expected object")
-            return result | {"value": parsed}
+            return result | {"value": parsed, "atOutputLimit": finish == "length"}
         except (KeyError, IndexError, TypeError, ValueError):
             return result | {"error": "invalid_json"}
 

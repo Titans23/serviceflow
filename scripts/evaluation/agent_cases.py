@@ -2,11 +2,14 @@
 
 from collections import Counter
 from decimal import Decimal
+import hashlib
 import re
 
 from eval_v2 import ROOT, read_json
 
 BLUEPRINTS = ROOT / "quality/evaluation/datasets/agent-harness-v1.json"
+SUMMARY_CHECKSUMS = BLUEPRINTS.with_name("agent-summary-sha256.txt")
+SUMMARY_CORPUS_SHA256 = "f0ccd8ff7c321eb96047d8b46fb39eb87ecb58b1e132670fec5692cb7beff7c8"
 PACKAGES = ("retail-v1.1", "retail-official-v1")
 SUMMARY_IDS = {
     "retail-v1.1": frozenset(("pura80", "pura80-pro", "mate70", "mate70-pro-plus", "nova14", "nova14-pro",
@@ -40,7 +43,23 @@ def summary_documents(package, manifest):
     return documents
 
 
-def inventory():
+def approved_summary_files(package, manifest):
+    expected = {name: sha for sha, name in (
+        line.split("  ", 1) for line in SUMMARY_CHECKSUMS.read_text(encoding="ascii").splitlines()
+    )}
+    files = []
+    for doc in summary_documents(package, manifest):
+        key = package.name + "/" + doc["file"]
+        if key not in expected:
+            raise ValueError(f"Summary path is outside the approved snapshot: {key}")
+        content = (package / doc["file"]).read_bytes()
+        if hashlib.sha256(content).hexdigest() != expected[key]:
+            raise ValueError(f"Summary content is outside the approved snapshot: {key}")
+        files.append((doc, content))
+    return files
+
+
+def inventory(summaries_only=False):
     products, documents = {}, {}
     for name in PACKAGES:
         package = ROOT / "data" / name
@@ -48,8 +67,11 @@ def inventory():
             products[product["sku"]] = product
         manifest = read_json(package / "manifest.json")
         sources = {row["id"]: row for row in manifest["sources"]}
-        for doc in manifest["documents"]:
-            text = (package / doc["file"]).read_text(encoding="utf-8")
+        files = approved_summary_files(package, manifest) if summaries_only else (
+            (doc, (package / doc["file"]).read_bytes()) for doc in manifest["documents"]
+        )
+        for doc, content in files:
+            text = content.decode("utf-8").replace("\r\n", "\n")
             parts = re.split(r"(?m)^## ([^：\s]+)：", text)
             documents[doc["id"]] = {
                 **doc, "text": dict(zip(parts[1::2], parts[2::2])),

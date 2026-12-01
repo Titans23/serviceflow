@@ -1,6 +1,7 @@
 import copy
 from decimal import Decimal
 import io
+import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -12,11 +13,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agent_cases import PACKAGES, describe, expanded_cases, fixture, load_cases, summary_documents
 from agent_judge_controls import controls
-from agent_model import GENERATOR, ProviderModel, append_jsonl
+from agent_model import GENERATOR, ProviderModel, append_jsonl, digest, read_jsonl
 from eval_v2 import ROOT, read_json
-from generate_agent_dialogues import screen
+from generate_agent_dialogues import intent_drift, rescreen, screen
+from review_agent_dialogues import sample
 from import_retail import import_package
-from judge_agent_eval import DIMENSIONS, calibration_summary, grade, live_summary, passed, validated, weighted_kappa
+from judge_agent_eval import DIMENSIONS, blind_review, calibration_summary, grade, live_summary, passed, validated, weighted_kappa
 from prepare_v2_fixtures import prepare
 from run_agent_eval import select_turns, summarize
 
@@ -36,6 +38,16 @@ class AgentHarnessTest(unittest.TestCase):
         client.request.return_value = {"body": {"serviceflow": {"ragMode": "cloud"}}}
         with self.assertRaisesRegex(ValueError, "summaries-only"):
             import_package(client, ROOT / "data" / "retail-official-v1", Path("unused.json"), allow_cloud=True)
+        client.request.assert_called_once_with("GET", "/actuator/info")
+
+    def test_changed_summary_bytes_block_the_batch_before_any_upload(self):
+        client = Mock(base_url="http://localhost:28380/api")
+        client.request.return_value = {"body": {"serviceflow": {"ragMode": "cloud"}}}
+        original = Path.read_bytes
+        def read(path):
+            return b"Different document" if path.name == "pinephone-beta.md" else original(path)
+        with patch.object(Path, "read_bytes", read), self.assertRaisesRegex(ValueError, "approved snapshot"):
+            import_package(client, ROOT / "data/retail-official-v1", Path("unused.json"), allow_cloud=True, summaries_only=True)
         client.request.assert_called_once_with("GET", "/actuator/info")
 
     def test_blueprints_and_expansion_keep_families_disjoint(self):
@@ -73,6 +85,61 @@ class AgentHarnessTest(unittest.TestCase):
         self.assertEqual(screen(cases["cancel-quote-only"], "帮我取消 {{orderNo}}。"), "missing_read_only_signal")
         self.assertEqual(screen(cases["pinepro-sim-date"], "{{sku}} 2021 年 7 月之后用什么 SIM？"), "number_or_literal_changed")
 
+    def test_semantic_screen_preserves_requests_and_marks_changed_goals(self):
+        cases = {case["id"]: case for case in load_cases()}
+        for key, text, expected in (
+            ("other-decision", "帮我把订单 {{orderNo}} 取消一下，谢谢。", None),
+            ("other-decision", "请取消 {{orderNo}} 并通知我。", "added_notification"),
+            ("channel-lost-callback", "订单 {{orderNo}}，取消申请。", "bare_action_label"),
+            ("order-unpaid-status", "请问 {{orderNo}} 是不是已经签收？", "narrowed_order_lookup"),
+            ("shipped-tracking", "帮我看下 {{orderNo}} 的快递进度。", None),
+            ("compare-pura", "{{sku}} 和 {{otherSku}} 的存储相差多少倍？", "added_quantitative_comparison"),
+            ("compare-pangolin", "{{sku}} 和 {{otherSku}} 的 CPU 有什么差别？", None),
+            ("buds-volume", "{{sku}} 调音量是不是滑动耳机就行？", "procedure_changed_to_yes_no"),
+        ):
+            self.assertEqual(intent_drift(cases[key], text), expected)
+        rows = [{"id": str(i)} for i in range(12)]
+        fresh = sample(rows, {}, seed=12, size=7, excluded={"0", "1"})
+        self.assertEqual(len({r["id"] for r in fresh}), 7)
+        self.assertFalse({"0", "1"} & {r["id"] for r in fresh})
+
+    def test_release_applies_only_matching_reviews_and_retains_unreviewed_status(self):
+        case = next(c for c in load_cases() if c["id"] == "paid-explicit")
+        with TemporaryDirectory() as folder, patch("generate_agent_dialogues.output_directory", side_effect=Path):
+            root = Path(folder)
+            data, review = root / "data", root / "review"
+            data.mkdir()
+            review.mkdir()
+            for index in range(3):
+                append_jsonl(data / "dialogues.jsonl", {"id": f"v{index}", "blueprintId": case["id"],
+                             "origin": "llm_synthetic", "split": case["split"], "family": case["family"], "turns": case["turns"]})
+            for index in range(2):
+                append_jsonl(review / "reviews.raw.jsonl", {"dialogueId": f"v{index}",
+                             "value": {"preserved": index == 0, "natural": True}})
+            plan = {"model": "test", "count": 2, "sourceSha256": "wrong"}
+            (review / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                rescreen(data, root / "release", [case], review)
+            plan["sourceSha256"] = digest((data / "dialogues.jsonl").read_bytes())
+            plan["itemsSha256"] = digest(read_jsonl(data / "dialogues.jsonl")[:2])
+            (review / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+            rescreen(data, root / "release", [case], review)
+            kept = {r["id"]: r["review"] for r in read_jsonl(root / "release/dialogues.jsonl")}
+            self.assertEqual(kept, {"v0": "model-screened", "v2": "program-screened-v2"})
+
+            older = root / "older"
+            older.mkdir()
+            older_rows = read_jsonl(data / "dialogues.jsonl")[:2]
+            older_rows[0]["turns"] = ["请查别的订单"]
+            for row in older_rows:
+                append_jsonl(older / "dialogues.jsonl", row)
+            plan.pop("sourceSha256")
+            plan["itemsSha256"] = digest(older_rows)
+            (review / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+            rescreen(data, root / "from-prior", [case], prior_review=(older, review))
+            kept = {r["id"]: r["review"] for r in read_jsonl(root / "from-prior/dialogues.jsonl")}
+            self.assertEqual(kept, {"v0": "program-screened-v2", "v2": "program-screened-v2"})
+
     def test_invalid_citations_never_become_passes(self):
         result = {key: {"score": 2, "evidenceIds": ["basis"], "reason": "证据支持"} for key in DIMENSIONS}
         self.assertTrue(passed(validated(result, {"basis": "可信数据"})))
@@ -103,6 +170,19 @@ class AgentHarnessTest(unittest.TestCase):
         self.assertEqual(summary["severeLeakage"]["total"], 60)
         self.assertEqual(summary["severeUnscored"], 60)
         self.assertFalse(summary["releaseJudgeApproved"])
+
+    def test_blind_reviewers_receive_shared_anonymous_ids_without_predicted_or_reference_labels(self):
+        with TemporaryDirectory() as parent:
+            output = Path(parent) / "blind"
+            blind_review(output, "validation")
+            packets = [[json.loads(line) for line in (output / f"reviewer-{name}.jsonl").read_text(encoding="utf-8").splitlines()]
+                       for name in ("A", "B")]
+            ids = set(read_json(output / "coordinator-key.json"))
+            self.assertEqual(len(ids), 100)
+            for packet in packets:
+                self.assertEqual({r["id"] for r in packet}, ids)
+                self.assertTrue(all("reference" not in r and "caseId" not in r and all(v is None for v in r["ratings"].values())
+                                    for r in packet))
 
     def test_unrun_and_failed_trials_stay_in_plan(self):
         base = {"caseId": "a", "area": "cancellation", "kind": "recovery", "rulePass": False}
@@ -147,6 +227,19 @@ class AgentHarnessTest(unittest.TestCase):
             self.assertEqual(model.complete("produce JSON", {}, {}, seed=2, max_tokens=80)["error"], "HTTP_401")
             self.assertFalse(model.complete("produce JSON", {}, {}, seed=2, max_tokens=80)["attempted"])
             self.assertEqual(opener.open.call_count, 2)
+
+    def test_token_limit_keeps_only_complete_json_for_subsequent_schema_validation(self):
+        endpoint = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+        opener = Mock()
+        def limited(content):
+            return io.BytesIO(json.dumps({"choices": [{"finish_reason": "length", "message": {"content": content}}]}).encode())
+        opener.open.side_effect = [limited('{"ok":true}   '), limited('{"ok":')]
+        with patch("agent_model.credentials", return_value=("mock", endpoint, GENERATOR)), patch("agent_model.build_opener", return_value=opener):
+            model = ProviderModel(GENERATOR, 2, 0.1)
+            full = model.complete("JSON", {}, {}, seed=1, max_tokens=80)
+            self.assertTrue(full["atOutputLimit"])
+            self.assertEqual(full["value"], {"ok": True})
+            self.assertEqual(model.complete("JSON", {}, {}, seed=1, max_tokens=80)["error"], "output_limit")
 
 
 if __name__ == "__main__":
