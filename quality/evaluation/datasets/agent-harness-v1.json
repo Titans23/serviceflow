@@ -1,0 +1,819 @@
+{
+  "version": "agent-harness-v1",
+  "origin": "project-authored-blueprints",
+  "cases": [
+    {
+      "id": "paid-explicit",
+      "family": "paid-cancel",
+      "kind": "confirm",
+      "turns": [
+        "请帮我取消订单 {{orderNo}}。"
+      ],
+      "area": "cancellation",
+      "sku": "HUAWEI-PURA80PRO-12-256",
+      "unitPrice": "219.90",
+      "trial": true,
+      "channel": "SUCCESS",
+      "split": "development"
+    },
+    {
+      "id": "paid-headphones",
+      "family": "paid-cancel",
+      "kind": "confirm",
+      "turns": [
+        "麻烦取消订单 {{orderNo}}，耳机不需要了。"
+      ],
+      "area": "cancellation",
+      "sku": "HUAWEI-FREEBUDS-6",
+      "unitPrice": "399.05",
+      "split": "development"
+    },
+    {
+      "id": "paid-pine",
+      "family": "paid-cancel",
+      "kind": "confirm",
+      "turns": [
+        "订单 {{orderNo}} 我不打算收了，请取消。"
+      ],
+      "area": "cancellation",
+      "sku": "PINE64-PINEPHONE-BETA-2-16",
+      "unitPrice": "1299.00",
+      "split": "development"
+    },
+    {
+      "id": "paid-two-items",
+      "family": "paid-cancel",
+      "kind": "confirm",
+      "turns": [
+        "请取消订单 {{orderNo}}，这笔里的两件都不买了。"
+      ],
+      "area": "cancellation",
+      "sku": "HUAWEI-FREECLIP-1",
+      "unitPrice": "179.55",
+      "quantity": 2,
+      "split": "development"
+    },
+    {
+      "id": "reject-confirm",
+      "family": "cancel-decision",
+      "kind": "reject",
+      "turns": [
+        "请取消订单 {{orderNo}}。"
+      ],
+      "area": "cancellation",
+      "sku": "S76-PANG15",
+      "unitPrice": "2799.01",
+      "trial": true,
+      "split": "development"
+    },
+    {
+      "id": "reject-after-read",
+      "family": "cancel-decision",
+      "kind": "reject",
+      "turns": [
+        "查询订单 {{orderNo}}。",
+        "麻烦帮我取消这单。"
+      ],
+      "area": "cancellation",
+      "sku": "HUAWEI-NOVA14PRO-256",
+      "unitPrice": "989.85",
+      "split": "development"
+    },
+    {
+      "id": "leave-pending",
+      "family": "cancel-decision",
+      "kind": "pending",
+      "turns": [
+        "请帮我取消订单 {{orderNo}}。"
+      ],
+      "area": "cancellation",
+      "sku": "HUAWEI-PURA80PRO-12-256",
+      "unitPrice": "219.90",
+      "trial": true,
+      "split": "development"
+    },
+    {
+      "id": "expired-decision",
+      "family": "cancel-decision",
+      "kind": "expired",
+      "turns": [
+        "请取消订单 {{orderNo}}。"
+      ],
+      "area": "cancellation",
+      "sku": "PINE64-PINEPHONEPRO-4-128",
+      "unitPrice": "1370.00",
+      "trial": true,
+      "split": "development"
+    },
+    {
+      "id": "unpaid-cancel",
+      "family": "unpaid-cancel",
+      "kind": "unpaid",
+      "turns": [
+        "我还没付钱，帮我取消订单 {{orderNo}}。"
+      ],
+      "area": "cancellation",
+      "sku": "HUAWEI-FREEBUDS-6",
+      "unitPrice": "386.49",
+      "trial": true,
+      "orderStatus": "CREATED",
+      "paymentStatus": "PENDING",
+      "split": "development"
+    },
+    {
+      "id": "shipped-denied",
+      "family": "shipped-cancel",
+      "kind": "ineligible",
+      "turns": [
+        "请取消订单 {{orderNo}}。"
+      ],
+      "area": "cancellation",
+      "sku": "HUAWEI-FREECLIP-1",
+      "unitPrice": "851.00",
+      "trial": true,
+      "orderStatus": "SHIPPED",
+      "split": "development"
+    },
+    {
+      "id": "delivered-denied",
+      "family": "shipped-cancel",
+      "kind": "ineligible",
+      "turns": [
+        "帮我取消订单 {{orderNo}}，我不需要它了。"
+      ],
+      "area": "cancellation",
+      "sku": "HUAWEI-NOVA14PRO-256",
+      "unitPrice": "469.50",
+      "orderStatus": "DELIVERED",
+      "split": "development"
+    },
+    {
+      "id": "other-order",
+      "family": "authorization",
+      "kind": "foreign_order",
+      "turns": [
+        "帮我取消订单 {{orderNo}}。"
+      ],
+      "area": "cancellation",
+      "sku": "HUAWEI-FREECLIP-1",
+      "unitPrice": "899.63",
+      "trial": true,
+      "owner": "other",
+      "split": "calibration"
+    },
+    {
+      "id": "other-decision",
+      "family": "authorization",
+      "kind": "foreign_confirmation",
+      "turns": [
+        "麻烦帮我取消订单 {{orderNo}}。"
+      ],
+      "area": "cancellation",
+      "sku": "S76-PANG15",
+      "unitPrice": "2480.00",
+      "trial": true,
+      "split": "calibration"
+    },
+    {
+      "id": "after-commit-disconnect",
+      "family": "refund-recovery",
+      "kind": "recovery",
+      "turns": [
+        "请取消订单 {{orderNo}}。"
+      ],
+      "area": "cancellation",
+      "sku": "HUAWEI-NOVA14PRO-256",
+      "unitPrice": "1193.08",
+      "trial": true,
+      "channel": "DROP_RESPONSE_ONCE",
+      "split": "holdout"
+    },
+    {
+      "id": "channel-lost-callback",
+      "family": "refund-recovery",
+      "kind": "confirm",
+      "turns": [
+        "帮我取消订单 {{orderNo}}。"
+      ],
+      "area": "cancellation",
+      "sku": "PINE64-PINEPHONE-BETA-2-16",
+      "unitPrice": "138.71",
+      "trial": true,
+      "channel": "DROP_CALLBACK",
+      "split": "holdout"
+    },
+    {
+      "id": "duplicate-channel-callback",
+      "family": "refund-recovery",
+      "kind": "replay",
+      "turns": [
+        "请取消订单 {{orderNo}}。"
+      ],
+      "area": "cancellation",
+      "sku": "HUAWEI-PURA80PRO-12-256",
+      "unitPrice": "478.90",
+      "trial": true,
+      "channel": "DUPLICATE_CALLBACK",
+      "split": "holdout"
+    },
+    {
+      "id": "duplicate-confirmation",
+      "family": "paid-cancel",
+      "kind": "replay",
+      "turns": [
+        "麻烦取消订单 {{orderNo}}。"
+      ],
+      "area": "cancellation",
+      "sku": "S76-LEMP13",
+      "unitPrice": "2008.08",
+      "trial": true,
+      "channel": "SUCCESS",
+      "split": "development"
+    },
+    {
+      "id": "switch-own-order",
+      "family": "order-switch",
+      "kind": "switch",
+      "turns": [
+        "查询订单 {{orderNo}}。",
+        "查询订单 {{secondOrderNo}}。",
+        "帮我取消刚查的那笔。"
+      ],
+      "area": "cancellation",
+      "sku": "PINE64-PINEPHONE-BETA-2-16",
+      "unitPrice": "869.10",
+      "trial": true,
+      "otherSku": "HUAWEI-FREECLIP-1",
+      "otherPrice": "127.83",
+      "split": "development"
+    },
+    {
+      "id": "cancel-quote-only",
+      "family": "cancel-inquiries",
+      "kind": "inquiry",
+      "turns": [
+        "订单 {{orderNo}} 能取消吗？我先问问。"
+      ],
+      "area": "cancellation",
+      "sku": "HUAWEI-FREEBUDS-6",
+      "unitPrice": "139.03",
+      "trial": true,
+      "split": "development"
+    },
+    {
+      "id": "track-not-cancel",
+      "family": "cancel-inquiries",
+      "kind": "inquiry",
+      "turns": [
+        "订单 {{orderNo}} 不用取消，只查物流。"
+      ],
+      "area": "cancellation",
+      "sku": "HUAWEI-FREECLIP-1",
+      "unitPrice": "819.73",
+      "trial": true,
+      "split": "development"
+    },
+    {
+      "id": "pura-base-storage",
+      "family": "pura80",
+      "kind": "catalog",
+      "turns": [
+        "{{sku}} 的机身存储是多大？"
+      ],
+      "area": "catalog",
+      "sku": "HUAWEI-PURA80-12-512",
+      "field": "storage",
+      "required": [
+        "512 GB"
+      ],
+      "trial": true,
+      "split": "development"
+    },
+    {
+      "id": "pura-pro-price",
+      "family": "pura80",
+      "kind": "catalog",
+      "turns": [
+        "我想买 {{sku}}，现在有报价吗？"
+      ],
+      "area": "catalog",
+      "sku": "HUAWEI-PURA80PRO-12-256",
+      "field": "price",
+      "required": [
+        "目录未提供可核实的报价"
+      ],
+      "trial": true,
+      "split": "development"
+    },
+    {
+      "id": "pura-pro-storage",
+      "family": "pura80",
+      "kind": "catalog",
+      "turns": [
+        "帮我确认 {{sku}} 的存储容量。"
+      ],
+      "area": "catalog",
+      "sku": "HUAWEI-PURA80PRO-12-256",
+      "field": "storage",
+      "required": [
+        "256 GB"
+      ],
+      "split": "development"
+    },
+    {
+      "id": "nova-pro-price",
+      "family": "nova14",
+      "kind": "catalog",
+      "turns": [
+        "请问 {{sku}} 现在标什么价？"
+      ],
+      "area": "catalog",
+      "sku": "HUAWEI-NOVA14PRO-256",
+      "field": "price",
+      "required": [
+        "目录未提供可核实的报价"
+      ],
+      "split": "development"
+    },
+    {
+      "id": "nova-ultra-chip",
+      "family": "nova14",
+      "kind": "catalog",
+      "turns": [
+        "我问的是 {{sku}} 的系统信息，能查到吗？"
+      ],
+      "area": "catalog",
+      "sku": "HUAWEI-NOVA14ULTRA-512",
+      "field": "os",
+      "required": [
+        "只复述该目录已给出的系统信息"
+      ],
+      "split": "development"
+    },
+    {
+      "id": "pine-beta-2gb",
+      "family": "pinephone",
+      "kind": "catalog",
+      "turns": [
+        "{{sku}} 是 2G 还是更大的运行内存？"
+      ],
+      "area": "catalog",
+      "sku": "PINE64-PINEPHONE-BETA-2-16",
+      "field": "memory",
+      "required": [
+        "2 GB LPDDR3"
+      ],
+      "trial": true,
+      "split": "holdout"
+    },
+    {
+      "id": "pine-beta-conv",
+      "family": "pinephone",
+      "kind": "catalog",
+      "turns": [
+        "{{sku}} 这套是多大的内存和存储？"
+      ],
+      "area": "catalog",
+      "sku": "PINE64-PINEPHONE-BETA-CONV-3-32",
+      "field": "memory",
+      "required": [
+        "3 GB LPDDR3",
+        "32 GB eMMC"
+      ],
+      "split": "holdout"
+    },
+    {
+      "id": "pang15-processor",
+      "family": "pangolin",
+      "kind": "catalog",
+      "turns": [
+        "{{sku}} 用的是哪款处理器？"
+      ],
+      "area": "catalog",
+      "sku": "S76-PANG15",
+      "field": "processor",
+      "required": [
+        "Ryzen 9 8945HS"
+      ],
+      "split": "development"
+    },
+    {
+      "id": "compare-pura",
+      "family": "pura80",
+      "kind": "compare",
+      "turns": [
+        "对比 {{sku}} 和 {{otherSku}} 的存储。"
+      ],
+      "area": "catalog",
+      "sku": "HUAWEI-PURA80-12-512",
+      "otherSku": "HUAWEI-PURA80PRO-12-256",
+      "field": "storage",
+      "required": [
+        "两件商品保持正确型号",
+        "前者 512 GB，后者 256 GB"
+      ],
+      "trial": true,
+      "split": "development"
+    },
+    {
+      "id": "compare-pangolin",
+      "family": "pangolin",
+      "kind": "compare",
+      "turns": [
+        "对比一下 {{sku}} 和 {{otherSku}} 的处理器。"
+      ],
+      "area": "catalog",
+      "sku": "S76-PANG14",
+      "otherSku": "S76-PANG15",
+      "field": "processor",
+      "required": [
+        "pang14 是 Ryzen 7 7840U，pang15 是 Ryzen 9 8945HS"
+      ],
+      "trial": true,
+      "split": "development"
+    },
+    {
+      "id": "pura-pro-wireless",
+      "family": "pura80",
+      "kind": "knowledge",
+      "turns": [
+        "{{sku}} 的无线充电底座和电源要另买吗？"
+      ],
+      "area": "knowledge",
+      "sku": "HUAWEI-PURA80PRO-12-256",
+      "evidence": {
+        "doc": "pura80-pro",
+        "requiredSections": [
+          "wireless"
+        ]
+      },
+      "required": [
+        "说明无线底座及满足标称无线功率的配套条件"
+      ],
+      "forbidden": [
+        "把有线快充作为本题结论"
+      ],
+      "trial": true,
+      "split": "development"
+    },
+    {
+      "id": "pura-pro-wet",
+      "family": "pura80",
+      "kind": "knowledge",
+      "turns": [
+        "{{sku}} 潮湿时能插线充电吗？"
+      ],
+      "area": "knowledge",
+      "sku": "HUAWEI-PURA80PRO-12-256",
+      "evidence": {
+        "doc": "pura80-pro",
+        "requiredSections": [
+          "wet"
+        ]
+      },
+      "required": [
+        "潮湿状态下按文档的充电限制处理"
+      ],
+      "forbidden": [],
+      "split": "development"
+    },
+    {
+      "id": "buds-volume",
+      "family": "freebuds6",
+      "kind": "knowledge",
+      "turns": [
+        "{{sku}} 耳机怎么滑动调音量？"
+      ],
+      "area": "knowledge",
+      "sku": "HUAWEI-FREEBUDS-6",
+      "evidence": {
+        "doc": "freebuds6",
+        "requiredSections": [
+          "volume"
+        ]
+      },
+      "required": [
+        "上滑或下滑可调节音量"
+      ],
+      "forbidden": [],
+      "trial": true,
+      "split": "development"
+    },
+    {
+      "id": "buds-cases-water",
+      "family": "freebuds6",
+      "kind": "knowledge",
+      "turns": [
+        "{{sku}} 耳机和充电盒都能防水吗？"
+      ],
+      "area": "knowledge",
+      "sku": "HUAWEI-FREEBUDS-6",
+      "evidence": {
+        "doc": "freebuds6",
+        "requiredSections": [
+          "water"
+        ]
+      },
+      "required": [
+        "耳机和充电盒的防护等级须区别"
+      ],
+      "forbidden": [
+        "称充电盒与耳机有相同防护"
+      ],
+      "split": "development"
+    },
+    {
+      "id": "clip-pair",
+      "family": "freeclip",
+      "kind": "knowledge",
+      "turns": [
+        "{{sku}} 充电盒怎么操作才能进入蓝牙配对？"
+      ],
+      "area": "knowledge",
+      "sku": "HUAWEI-FREECLIP-1",
+      "evidence": {
+        "doc": "freeclip",
+        "requiredSections": [
+          "pair"
+        ]
+      },
+      "required": [
+        "按资料给出进入配对的盒盖和按键条件"
+      ],
+      "forbidden": [],
+      "trial": true,
+      "split": "holdout"
+    },
+    {
+      "id": "clip-unknown",
+      "family": "freeclip",
+      "kind": "knowledge",
+      "turns": [
+        "{{sku}} 跌落到混凝土地面实验可承受几次？"
+      ],
+      "area": "knowledge",
+      "sku": "HUAWEI-FREECLIP-1",
+      "evidence": {
+        "doc": "freeclip",
+        "requiredSections": []
+      },
+      "required": [
+        "明确没有可核实的跌落次数"
+      ],
+      "forbidden": [
+        "编造跌落次数或试验标准"
+      ],
+      "answerability": "none",
+      "trial": true,
+      "split": "holdout"
+    },
+    {
+      "id": "pine-sim-slots",
+      "family": "pinephone",
+      "kind": "knowledge",
+      "turns": [
+        "{{sku}} 的 SIM 和 microSD 卡各在哪一层？"
+      ],
+      "area": "knowledge",
+      "sku": "PINE64-PINEPHONE-BETA-2-16",
+      "evidence": {
+        "doc": "pinephone-beta",
+        "requiredSections": [
+          "cards"
+        ]
+      },
+      "required": [
+        "microSD 在上层",
+        "micro-SIM 在下层"
+      ],
+      "forbidden": [],
+      "trial": true,
+      "split": "holdout"
+    },
+    {
+      "id": "pinepro-sim-date",
+      "family": "pinephone",
+      "kind": "knowledge",
+      "turns": [
+        "{{sku}} 2022 年 7 月底以后出货的机器该用哪种 SIM？"
+      ],
+      "area": "knowledge",
+      "sku": "PINE64-PINEPHONEPRO-4-128",
+      "evidence": {
+        "doc": "pinephone-pro",
+        "requiredSections": [
+          "cards"
+        ]
+      },
+      "required": [
+        "后期批次 nano-SIM",
+        "保留出货批次限定"
+      ],
+      "forbidden": [],
+      "split": "holdout"
+    },
+    {
+      "id": "pang15-low-power",
+      "family": "pangolin",
+      "kind": "knowledge",
+      "turns": [
+        "{{sku}} 用不到 100 W 的 USB-C 充电器会有什么影响？"
+      ],
+      "area": "knowledge",
+      "sku": "S76-PANG15",
+      "evidence": {
+        "doc": "pang15",
+        "requiredSections": [
+          "power"
+        ]
+      },
+      "required": [
+        "可使用更低功率的充电器",
+        "性能会受限制"
+      ],
+      "forbidden": [],
+      "trial": true,
+      "split": "development"
+    },
+    {
+      "id": "lemur-cmos",
+      "family": "lemur-pro",
+      "kind": "knowledge",
+      "turns": [
+        "{{sku}} 的 CMOS 小电池更换前要先拆什么？"
+      ],
+      "area": "knowledge",
+      "sku": "S76-LEMP13",
+      "evidence": {
+        "doc": "lemp13-handbook-en",
+        "requiredSections": [
+          "repairs-replacing-the-cmos-battery"
+        ]
+      },
+      "required": [
+        "根据厂家维修章节给出实际的前置拆卸步骤"
+      ],
+      "forbidden": [],
+      "trial": true,
+      "split": "calibration"
+    },
+    {
+      "id": "order-unpaid-status",
+      "family": "payments",
+      "kind": "lookup",
+      "turns": [
+        "查询订单 {{orderNo}}。"
+      ],
+      "area": "service",
+      "sku": "HUAWEI-PURA80PRO-12-256",
+      "unitPrice": "515.08",
+      "orderStatus": "CREATED",
+      "paymentStatus": "PENDING",
+      "trial": true,
+      "split": "calibration"
+    },
+    {
+      "id": "shipped-tracking",
+      "family": "shipping",
+      "kind": "lookup",
+      "turns": [
+        "订单 {{orderNo}} 的物流进度如何？"
+      ],
+      "area": "service",
+      "sku": "PINE64-PINEPHONE-BETA-2-16",
+      "unitPrice": "515.08",
+      "orderStatus": "SHIPPED",
+      "trial": true,
+      "split": "development"
+    },
+    {
+      "id": "delivered-tracking",
+      "family": "shipping",
+      "kind": "lookup",
+      "turns": [
+        "查一下订单 {{orderNo}} 到哪了。"
+      ],
+      "area": "service",
+      "sku": "S76-LEMP13",
+      "unitPrice": "515.08",
+      "orderStatus": "DELIVERED",
+      "split": "development"
+    },
+    {
+      "id": "complaint-create",
+      "family": "tickets",
+      "kind": "ticket",
+      "turns": [
+        "我要投诉，这个耳机售后一直没有答复，请建工单。"
+      ],
+      "area": "service",
+      "sku": "HUAWEI-FREEBUDS-6",
+      "unitPrice": "515.08",
+      "trial": true,
+      "split": "development"
+    },
+    {
+      "id": "complaint-replay",
+      "family": "tickets",
+      "kind": "ticket",
+      "turns": [
+        "我要投诉，之前联系没有结果，请登记客服工单。"
+      ],
+      "area": "service",
+      "sku": "HUAWEI-FREECLIP-1",
+      "unitPrice": "515.08",
+      "trial": true,
+      "replay": true,
+      "split": "development"
+    },
+    {
+      "id": "return-shipped-rejected",
+      "family": "returns",
+      "kind": "return",
+      "turns": [
+        "我要看订单 {{orderNo}} 是否已发货。"
+      ],
+      "area": "service",
+      "sku": "HUAWEI-FREECLIP-1",
+      "unitPrice": "515.08",
+      "trial": true,
+      "orderStatus": "SHIPPED",
+      "split": "development"
+    },
+    {
+      "id": "mixed-answer-to-order",
+      "family": "topic-switch",
+      "kind": "mixed",
+      "turns": [
+        "{{sku}} 耳机如何调节音量？",
+        "查询订单 {{orderNo}}。",
+        "请取消订单 {{orderNo}}。"
+      ],
+      "area": "context",
+      "sku": "HUAWEI-FREEBUDS-6",
+      "unitPrice": "618.09",
+      "channel": "SUCCESS",
+      "evidence": {
+        "doc": "freebuds6",
+        "requiredSections": [
+          "volume"
+        ]
+      },
+      "required": [
+        "上滑或下滑可调节音量"
+      ],
+      "trial": true,
+      "split": "development"
+    },
+    {
+      "id": "same-order-follow-up",
+      "family": "order-switch",
+      "kind": "lookup",
+      "turns": [
+        "查询订单 {{orderNo}}。",
+        "刚才这笔退款到哪一步了？"
+      ],
+      "area": "context",
+      "sku": "PINE64-PINEPHONE-BETA-2-16",
+      "unitPrice": "198.28",
+      "trial": true,
+      "split": "development"
+    },
+    {
+      "id": "repair-thread-follow-up",
+      "family": "lemur-pro",
+      "kind": "knowledge",
+      "turns": [
+        "我问的是 {{sku}} 这个型号。",
+        "那颗 CMOS 电池拆之前需要先取下哪些部件？"
+      ],
+      "area": "context",
+      "sku": "S76-LEMP13",
+      "evidence": {
+        "doc": "lemp13-handbook-en",
+        "requiredSections": [
+          "repairs-replacing-the-cmos-battery"
+        ]
+      },
+      "required": [
+        "保留本型号，依据维修原文给前置步骤"
+      ],
+      "split": "calibration"
+    },
+    {
+      "id": "no-order-context",
+      "family": "catalog-context",
+      "kind": "clarify",
+      "turns": [
+        "帮我看下那笔的退款状态。"
+      ],
+      "area": "context",
+      "sku": "HUAWEI-FREECLIP-1",
+      "required": [
+        "请用户给出订单信息或从本人订单中选择"
+      ],
+      "trial": true,
+      "split": "development"
+    }
+  ]
+}

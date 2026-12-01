@@ -1,0 +1,28 @@
+# Explicitly enable DashScope for the approved evaluation batch. One process for the whole batch.
+services:
+  server:
+    environment:
+      SERVICEFLOW_AI_MODE: cloud
+      SERVICEFLOW_RAG_MODE: cloud
+      SERVICEFLOW_EVALUATION_PROVIDER_BUDGET_ENABLED: "true"
+      SERVICEFLOW_EVALUATION_PROVIDER_REQUEST_LIMIT: "320"
+      SERVICEFLOW_EVALUATION_INGESTION_ENABLED: "true"
+      SERVICEFLOW_EVALUATION_STOP_ON_PROVIDER_FAILURE: "true"
+      SERVICEFLOW_AI_HTTP1_ENABLED: "false"
+      JAVA_TOOL_OPTIONS: "-Djdk.httpclient.redirects.retrylimit=1"
+      SPRING_AI_RETRY_MAX_ATTEMPTS: "1"
+      RESILIENCE4J_RETRY_INSTANCES_CHAT_MAX_ATTEMPTS: "1"
+      RESILIENCE4J_RETRY_INSTANCES_EMBEDDING_MAX_ATTEMPTS: "1"
+      RESILIENCE4J_RETRY_INSTANCES_RERANKER_MAX_ATTEMPTS: "1"
+      SPRING_RABBITMQ_LISTENER_SIMPLE_AUTO_STARTUP: "true"
+      SPRING_RABBITMQ_LISTENER_DIRECT_AUTO_STARTUP: "true"
+      SPRING_AI_MODEL_CHAT: openai
+      SPRING_AI_OPENAI_CHAT_OPTIONS_TEMPERATURE: "0"
+      SPRING_AI_OPENAI_CHAT_OPTIONS_MAX_TOKENS: "384"
+      OPENAI_API_KEY: ${OPENAI_API_KEY:?Existing DashScope credential required}
+      OPENAI_BASE_URL: https://dashscope.aliyuncs.com/compatible-mode
+      OPENAI_MODEL: qwen-plus-2025-12-01
+      OPENAI_EMBEDDING_BASE_URL: https://dashscope.aliyuncs.com/compatible-mode/v1
+      OPENAI_EMBEDDING_MODEL: text-embedding-v4
+      OPENAI_RERANKER_BASE_URL: https://dashscope.aliyuncs.com/api/v1
+      OPENAI_RERANKER_MODEL: qwen3-rerank

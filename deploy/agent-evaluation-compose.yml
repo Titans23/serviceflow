@@ -1,0 +1,39 @@
+# Isolated synthetic evaluation. Add agent-evaluation-provider.yml for approved API runs.
+services:
+  server:
+    extends: {file: evaluation-compose.yml, service: server}
+    image: serviceflow-agent-evaluation-server:local
+    ports: !override ["127.0.0.1:28380:8080"]
+    restart: "no"
+    environment:
+      MYSQL_DATABASE: serviceflow_eval_agent_api
+      SERVICEFLOW_REFUND_SANDBOX_ENABLED: "false"
+      SERVICEFLOW_REFUND_DISPATCH_ENABLED: "true"
+      SERVICEFLOW_REFUND_CHANNEL: local-simulator
+      SERVICEFLOW_REFUND_CHANNEL_TOKEN: isolated-refund-channel-token
+      SERVICEFLOW_RAG_DIAGNOSTICS_DIR: /data/uploads/agent-eval-traces
+      MILVUS_REST_URL: http://milvus:19530
+      MILVUS_COLLECTION_NAME: serviceflow_agent_api_eval_v1
+    depends_on:
+      milvus: {condition: service_healthy}
+      refund-channel: {condition: service_healthy}
+  mysql:
+    extends: {file: evaluation-compose.yml, service: mysql}
+    environment:
+      MYSQL_DATABASE: serviceflow_eval_agent_api
+  rabbitmq:
+    extends: {file: evaluation-compose.yml, service: rabbitmq}
+    healthcheck:
+      test: ["CMD", "gosu", "rabbitmq", "rabbitmq-diagnostics", "-q", "ping"]
+  redis:
+    extends: {file: evaluation-compose.yml, service: redis}
+  milvus:
+    extends: {file: retail-corpus-compose.yml, service: milvus}
+  refund-channel:
+    extends: {file: refund-verification-compose.yml, service: refund-channel}
+    ports: !override []
+volumes:
+  eval-mysql:
+  eval-uploads:
+  eval-milvus:
+  channel-data:

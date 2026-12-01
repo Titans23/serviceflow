@@ -145,13 +145,14 @@ def parse_sse(text):
 
 
 class Client:
-    def __init__(self, base_url):
+    def __init__(self, base_url, *, measure_stream=False):
         parsed = urllib.parse.urlparse(base_url)
         if parsed.scheme != 'http' or parsed.hostname not in {'localhost', '127.0.0.1', '::1'}:
             raise ValueError('Use a loopback HTTP evaluation instance, not a production endpoint.')
         if parsed.username or parsed.password or parsed.query or parsed.fragment:
             raise ValueError('Invalid base URL')
         self.base_url = base_url.rstrip('/')
+        self.measure_stream = measure_stream
         self.tokens = {}
         self.usernames = {}
         # Local requests must not inherit a system HTTP proxy or forward credentials on redirects.
@@ -174,12 +175,27 @@ class Client:
         except urllib.error.HTTPError as error:
             response = error
         with response:
-            raw = response.read().decode('utf-8')
             is_sse = 'text/event-stream' in response.headers.get('Content-Type', '')
+            first_token_ms = None
+            if is_sse and self.measure_stream:
+                lines, event = [], b''
+                for line in response:
+                    lines.append(line)
+                    if line.startswith(b'event:'):
+                        event = line[6:].strip()
+                    elif (event == b'token' and line.startswith(b'data:') and line[5:].strip()
+                          and first_token_ms is None):
+                        first_token_ms = round((time.monotonic() - started) * 1000)
+                    elif not line.strip():
+                        event = b''
+                raw = b''.join(lines).decode('utf-8')
+            else:
+                raw = response.read().decode('utf-8')
             events = parse_sse(raw) if is_sse else []
             return {'status': response.code, 'body': None if is_sse or not raw else json.loads(raw),
                     'events': dict(events), 'eventNames': [name for name, _ in events],
                     'answer': ''.join(value for name, value in events if name == 'token'),
+                    **({'firstTokenMs': first_token_ms} if self.measure_stream else {}),
                     'latencyMs': round((time.monotonic() - started) * 1000)}
 
     def token(self, principal):
