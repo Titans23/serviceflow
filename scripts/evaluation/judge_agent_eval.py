@@ -66,8 +66,13 @@ def grade(model, item, seed):
     base = {"inputSha256": digest(payload)}
     if not payload["evidence"] or not any(t.get("assistant", "").strip() for t in payload["transcript"]):
         return base | {"error": "missing_transcript_or_evidence"}
+    evidence_item = ITEM["properties"]["evidenceIds"] | {
+        "items": {"type": "string", "enum": sorted(payload["evidence"])},
+    }
+    dimension = ITEM | {"properties": ITEM["properties"] | {"evidenceIds": evidence_item}}
+    schema = SCHEMA | {"properties": {key: dimension for key in DIMENSIONS}}
     try:
-        result = model.complete(RUBRIC, payload, SCHEMA, seed=seed, max_tokens=MAX_SCORE_TOKENS)
+        result = model.complete(RUBRIC, payload, schema, seed=seed, max_tokens=MAX_SCORE_TOKENS)
         if "error" in result:
             return base | result
         try:
@@ -202,7 +207,7 @@ def main():
         "model": JUDGE, "maxCny": args.max_cny, "rubricSha256": digest(RUBRIC),
         "schemaSha256": digest(SCHEMA), "itemsSha256": digest(work), "count": len(work),
         "mode": args.command, "split": args.split if args.command == "controls" else None, "temperature": 0,
-        "maxTokens": MAX_SCORE_TOKENS,
+        "maxTokens": MAX_SCORE_TOKENS, "evidenceIdConstraint": "trial-enum",
     })
     records = []
     with ThreadPoolExecutor(max_workers=args.workers) as workers:

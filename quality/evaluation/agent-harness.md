@@ -38,4 +38,4 @@ python -u -B scripts/evaluation/judge_agent_eval.py controls --allow-provider --
 python -u -B scripts/evaluation/judge_agent_eval.py live --allow-provider --max-cny 1 --run "$run/trial" --output "$run/judge-trial"
 ```
 
-扩大生成时应先抽审试点，使用新的输出子目录并设置 `--conditions 20 --variants 10`。查看 `plan.json`、`summary.json` 和各项分母。回放只使用 Git 忽略的 `quality/evaluation/reports/` 保存逐轮对话、运行证据、样本和模型评分理由。
+扩大生成时应先抽审试点，使用新的输出子目录并设置 `--conditions 20 --variants 10`。守卫停止后，记录已用调用并保留批次结果。诊断后分段恢复时将 `SERVICEFLOW_AGENT_PROVIDER_LIMIT` 设为本批次剩余次数。查看 `plan.json`、`summary.json` 和各项分母。回放只使用 Git 忽略的 `quality/evaluation/reports/` 保存逐轮对话、运行证据、样本和模型评分理由。

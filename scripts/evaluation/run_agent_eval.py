@@ -435,6 +435,7 @@ def main():
         "repeat": args.repeat, "workers": 1, "providerModels": sandbox.provider_models,
         "interactiveFollowup": args.simulate_user, "allVariants": args.all_variants, "images": sandbox.images,
         "simulatorMaxCny": args.simulator_max_cny, "providerRequestsBefore": before_provider["requests"],
+        "providerRequestLimit": before_provider.get("limit"),
         "sourceScope": sandbox.source_scope,
     })
     records = []

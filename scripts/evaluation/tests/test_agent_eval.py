@@ -15,7 +15,8 @@ from agent_judge_controls import controls
 from agent_model import GENERATOR, ProviderModel, append_jsonl
 from eval_v2 import ROOT, read_json
 from generate_agent_dialogues import screen
-from judge_agent_eval import DIMENSIONS, calibration_summary, live_summary, passed, validated, weighted_kappa
+from import_retail import import_package
+from judge_agent_eval import DIMENSIONS, calibration_summary, grade, live_summary, passed, validated, weighted_kappa
 from prepare_v2_fixtures import prepare
 from run_agent_eval import select_turns, summarize
 
@@ -29,6 +30,13 @@ class AgentHarnessTest(unittest.TestCase):
         self.assertEqual(len(documents), 28)
         self.assertEqual(sum(len(doc["skus"]) or 1 for doc in documents), 42)
         self.assertFalse(any(doc["id"].endswith("-handbook-en") for doc in documents))
+
+    def test_cloud_sandbox_rejects_full_package_before_upload(self):
+        client = Mock(base_url="http://localhost:28380/api")
+        client.request.return_value = {"body": {"serviceflow": {"ragMode": "cloud"}}}
+        with self.assertRaisesRegex(ValueError, "summaries-only"):
+            import_package(client, ROOT / "data" / "retail-official-v1", Path("unused.json"), allow_cloud=True)
+        client.request.assert_called_once_with("GET", "/actuator/info")
 
     def test_blueprints_and_expansion_keep_families_disjoint(self):
         cases = load_cases()
@@ -72,6 +80,18 @@ class AgentHarnessTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Evidence ID"):
             validated(result, {"basis": ""})
         self.assertEqual(weighted_kappa([0, 1, 2], [0, 1, 2]), 1)
+
+    def test_judge_schema_limits_citations_to_the_current_trial(self):
+        value = {key: {"score": 2, "evidenceIds": ["record-1"], "reason": "有依据"} for key in DIMENSIONS}
+        model = Mock()
+        model.complete.return_value = {"value": value}
+        target = {"transcript": [{"customer": "什么时候发货", "assistant": "暂无发货日期"}],
+                  "evidence": {"record-1": "仓库未安排发货"}, "required": [], "forbidden": [],
+                  "acceptability": "answerable"}
+        self.assertTrue(grade(model, target, 1)["pass"])
+        schema = model.complete.call_args.args[2]
+        for dimension in schema["properties"].values():
+            self.assertEqual(dimension["properties"]["evidenceIds"]["items"]["enum"], ["record-1"])
 
     def test_calibration_errors_do_not_reduce_the_denominator(self):
         validation = list(controls("validation"))

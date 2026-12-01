@@ -93,7 +93,6 @@ class Sandbox:
             "OPENAI_RERANKER_BASE_URL": "https://dashscope.aliyuncs.com/api/v1",
             "SERVICEFLOW_EVALUATION_PROVIDER_BUDGET_ENABLED": "true",
             "SERVICEFLOW_EVALUATION_STOP_ON_PROVIDER_FAILURE": "true",
-            "SERVICEFLOW_EVALUATION_PROVIDER_REQUEST_LIMIT": str(PROVIDER_LIMIT),
         }
         models = {
             "OPENAI_MODEL": "qwen-plus-2025-12-01",
@@ -103,6 +102,9 @@ class Sandbox:
         if (any(env.get(key) != value for key, value in (required | models).items()) or state["RestartCount"]
                 or state["HostConfig"]["RestartPolicy"]["Name"] != "no"):
             raise ValueError("Unexpected DashScope model or budget configuration")
+        self.provider_limit = int(env["SERVICEFLOW_EVALUATION_PROVIDER_REQUEST_LIMIT"])
+        if not 1 <= self.provider_limit <= PROVIDER_LIMIT:
+            raise ValueError("Unexpected provider call cap")
         return models
 
     def check_summary_corpus(self):
@@ -142,8 +144,8 @@ class Sandbox:
         if sum("budget enabled:" in line for line in lines) != 1:
             raise ValueError("Provider counter missing or reset")
         count = budget_count(lines)
-        stopped = count >= PROVIDER_LIMIT or any("calls stopped:" in line for line in lines)
-        return {"requests": count, "stopped": stopped}
+        stopped = count >= self.provider_limit or any("calls stopped:" in line for line in lines)
+        return {"requests": count, "limit": self.provider_limit, "stopped": stopped}
 
     def exec(self, service, *args, stdin=None):
         result = subprocess.run(COMPOSE + ["exec", "-T", service, *args], input=stdin,
