@@ -33,6 +33,9 @@ final class OrderConversation {
     private static final Pattern ORDER_NO = Pattern.compile("SF\\d{12,}", Pattern.CASE_INSENSITIVE);
     private static final Pattern EXACT_LOOKUP =
             Pattern.compile("^(?:查询|查看|查)?(?:订单)?[:：\\s]*SF\\d{12,}[\\s。]*$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern LAST_REFUND_PROGRESS =
+            Pattern.compile("(?:(?:请问|问一下|查一下)[，,]?)?刚(?:才|刚)?(?:查(?:过|到)?的)?[这那](?:一)?(?:笔|单)(?:订单)?(?:的)?"
+                    + "退款(?:现在)?(?:到哪(?:一)?步了?|到哪了|进度(?:如何|怎么样)?)[了呢吗]?[。！？?!]*");
     private static final java.util.Set<String> CURRENT_LOOKUPS = java.util.Set.of(
             "查询订单状态", "订单状态", "查物流", "查询物流", "它的物流呢", "退款进度", "查询退款进度", "它的退款进度呢", "退货进度", "查询退货进度", "工单进度", "查询退款工单",
             "退款工单结果");
@@ -60,6 +63,10 @@ final class OrderConversation {
 
     static boolean isCurrentLookup(String query) {
         return CURRENT_LOOKUPS.contains(query.replaceAll("[\\s。！？?!]", ""));
+    }
+
+    static boolean isLastRefundLookup(String query) {
+        return LAST_REFUND_PROGRESS.matcher(query.replaceAll("\\s+", "")).matches();
     }
 
     CustomerWorkflow.Result respond(ServiceFlowState state, BiConsumer<String, Object> events) {
@@ -104,6 +111,17 @@ final class OrderConversation {
         }
         if (!explicit.isEmpty()) {
             return show(state, explicit.getFirst(), cancel, events);
+        }
+        // A reference to the order just viewed must resolve to a single order in this session.
+        if (OrderCancellationIntent.directOrderRequest(state.query()) || isLastRefundLookup(state.query())) {
+            String last = state.conversation().orderNo();
+            if (last == null
+                    || pending != null
+                    || !state.conversation().orderNos().isEmpty()
+                    || (state.activeOrderNo() != null && !last.equals(state.activeOrderNo()))) {
+                return ask(pending, events);
+            }
+            return show(state, last, cancel, events);
         }
         var ordinal = ORDINAL.matcher(state.query().strip());
         if (ordinal.matches()) {

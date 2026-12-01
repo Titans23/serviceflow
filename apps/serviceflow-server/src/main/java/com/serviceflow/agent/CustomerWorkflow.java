@@ -11,6 +11,7 @@ import com.serviceflow.ai.AiGateway;
 import com.serviceflow.ai.AiGateway.ProductReference;
 import com.serviceflow.ai.AiGateway.ProductRouting;
 import com.serviceflow.ai.AiGateway.ProductTarget;
+import com.serviceflow.ai.OrderCancellationIntent;
 import com.serviceflow.ai.PreferenceLanguage;
 import com.serviceflow.model.ChatActionModels;
 import com.serviceflow.model.ChatModels;
@@ -67,8 +68,14 @@ public final class CustomerWorkflow {
     private static final Pattern MODEL = Pattern.compile(
             "(?:[A-Za-z]+\\s+)*[A-Za-z]+\\s*\\d+(?:\\s*(?:Pro\\s*Max|Pro\\+?|Ultra|Plus|Max|Air|Mini))?",
             Pattern.CASE_INSENSITIVE);
-    private static final Pattern SKU = Pattern.compile(
-            "(?<![A-Za-z0-9])[A-Za-z0-9]+(?:-[A-Za-z0-9]+){2,}(?![A-Za-z0-9])", Pattern.CASE_INSENSITIVE);
+    private static final String SKU_CODE = "(?:[A-Za-z0-9]+(?:-[A-Za-z0-9]+){2,}|S76-[A-Za-z0-9]+)";
+    private static final Pattern SKU =
+            Pattern.compile("(?<![A-Za-z0-9])" + SKU_CODE + "(?![A-Za-z0-9])", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SKU_DIFFERENCE = Pattern.compile(
+            "(?:请问|(?:请|麻烦|帮我)(?:帮我)?(?:看一下|看看)?)?\\s*(" + SKU_CODE + ")\\s*(?:和|与|跟)\\s*(" + SKU_CODE + ")"
+                    + "\\s*(?:这(?:两|2)(?:个|台|款)(?:型号|商品|产品)?)?(?:的(?:处理器|存储|内存|屏幕|价格|配置|规格|参数))?"
+                    + "有(?:什么|哪些|何)(?:区别|差别|不同|差异)[。！？?!\\s]*",
+            Pattern.CASE_INSENSITIVE);
     private final AiGateway ai;
     private final ProductService products;
     private final ProductReferenceResolver productReferences;
@@ -269,10 +276,17 @@ public final class CustomerWorkflow {
                         && (runtime.conversation().orderNo() != null
                                 || !runtime.conversation().orderNos().isEmpty()));
         if (OrderConversation.isExactLookup(state.query())
+                || OrderCancellationIntent.directOrderRequest(state.query())
+                || OrderConversation.isLastRefundLookup(state.query())
                 || (!pendingOrders && currentOrder && OrderConversation.isCurrentLookup(state.query())))
             return Intent.ORDER_QUERY;
         if (runtime.selectedProductId() != null) return Intent.PRODUCT_QUERY;
         if (SKU.matcher(state.query().strip()).matches()) return Intent.PRODUCT_QUERY;
+        var difference = skuDifferenceTargets(state.query());
+        if (!difference.isEmpty()) {
+            runtime.productRouting(new ProductRouting(Intent.PRODUCT_QUERY, true, difference));
+            return Intent.PRODUCT_QUERY;
+        }
         StringBuilder classificationContext = new StringBuilder();
         try {
             var contextProduct = productReferences.find(runtime.pageProductId());
@@ -392,6 +406,14 @@ public final class CustomerWorkflow {
             mentions.add(matcher.group().trim());
         }
         return mentions;
+    }
+
+    static List<ProductTarget> skuDifferenceTargets(String query) {
+        Matcher pair = SKU_DIFFERENCE.matcher(query.strip());
+        if (!pair.matches() || pair.group(1).equalsIgnoreCase(pair.group(2))) return List.of();
+        return List.of(
+                new ProductTarget(ProductReference.NEW, pair.group(1)),
+                new ProductTarget(ProductReference.NEW, pair.group(2)));
     }
 
     private Map<String, Object> result(Result result, List<Event> events, boolean clearProductContext) {

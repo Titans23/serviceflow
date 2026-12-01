@@ -78,6 +78,20 @@ class CustomerWorkflowIntentRoutingTest {
     }
 
     @Test
+    void distinguishesAnExplicitTwoSkuDifferenceFromAListOrBackgroundMention() {
+        String pair = "S76-PANG14 和 S76-PANG15";
+        assertThat(CustomerWorkflow.skuDifferenceTargets("请问 " + pair + " 这两款的处理器有何差异？"))
+                .extracting(AiGateway.ProductTarget::mention)
+                .containsExactly("S76-PANG14", "S76-PANG15");
+        assertThat(CustomerWorkflow.skuDifferenceTargets("列出 " + pair)).isEmpty();
+        assertThat(CustomerWorkflow.skuDifferenceTargets("上次比较了 " + pair + "，现在想问退款"))
+                .isEmpty();
+        assertThat(CustomerWorkflow.skuDifferenceTargets("S76-PANG14 与 s76-pang14 有什么区别"))
+                .isEmpty();
+        assertThat(CustomerWorkflow.skuMentions("S76-PANG14 的 USB-C 接口")).containsExactly("S76-PANG14");
+    }
+
+    @Test
     void pageProductReferenceOverridesKnowledgeClassification() {
         Intent result = CustomerWorkflow.prioritizePageProduct(Intent.KNOWLEDGE_QUERY, 2L, "这款手机充电和防水需要注意什么？");
 

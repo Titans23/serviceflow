@@ -114,6 +114,44 @@ class OrderConversationTest {
     }
 
     @Test
+    void aNumberedObjectBeforeTheVerbPreparesOnlyTheNamedOrder() {
+        active.set(FIRST);
+        assertThat(run(state("麻烦你把订单号 " + SECOND + " 取消一下，谢谢你！")).answer()).contains("二次确认");
+        var action = org.mockito.ArgumentCaptor.forClass(ChatActionModels.Pending.class);
+        verify(actions).prepare(action.capture(), any());
+        assertThat(action.getValue().orderNo()).isEqualTo(SECOND);
+        verify(orders).get(SECOND, 7L);
+        verify(orders, never()).cancel(anyString(), anyLong(), anyString());
+    }
+
+    @Test
+    void orderSwitchBindsFollowupProgressAndCancellationToTheLastOwnedOrder() {
+        run(state("查询订单 " + FIRST));
+        run(state("查询订单 " + SECOND));
+        assertThat(run(state("请问刚才那单的退款现在到哪一步了？")).answer()).contains(SECOND);
+        verifyNoInteractions(actions);
+        assertThat(run(state("请把刚刚查过的这笔订单取消掉。")).answer()).contains("二次确认");
+        var action = org.mockito.ArgumentCaptor.forClass(ChatActionModels.Pending.class);
+        verify(actions).prepare(action.capture(), any());
+        assertThat(action.getValue().orderNo()).isEqualTo(SECOND);
+        verifyNoInteractions(ai);
+        verify(orders, never()).cancel(anyString(), anyLong(), anyString());
+    }
+
+    @Test
+    void missingCandidatesOrConflictingPageCannotSupplyTheLastViewedOrder() {
+        String request = "帮我取消刚查的那笔";
+        run(state(request));
+        active.set(SECOND);
+        var stalePage = state(request);
+        stalePage.activeOrderNo(FIRST);
+        run(stalePage);
+        pending.set(new OrderCandidates("current-list", List.of(summary(FIRST), summary(SECOND)), false, false));
+        run(state(request));
+        verifyNoInteractions(orders, actions, ai);
+    }
+
+    @Test
     void emptyNewSearchClearsOldOrderAndDoesNotFallBackToIt() {
         active.set(FIRST);
         plan(new OrderCommand.Search(new OrderModels.Search("商品", null, null, null)));
@@ -165,6 +203,10 @@ class OrderConversationTest {
                 "能不能取消",
                 "怎么取消",
                 "如果取消会怎么样",
+                "请问能把刚查的那笔取消一下吗",
+                "别把刚才那单取消掉",
+                "上次我让你把刚查的那笔取消掉",
+                "把这笔订单的取消提醒关掉",
                 "只查退款状态",
                 "取消成功了吗",
                 "上次说取消这笔订单",
