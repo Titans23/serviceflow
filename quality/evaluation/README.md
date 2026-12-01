@@ -1,6 +1,6 @@
 # ServiceFlow 评测基线
 
-合成会话、百炼裁判和订单退款端到端回放参见[Agent 端到端评测](agent-harness.md)。
+合成会话、百炼裁判和订单退款端到端回放参见[Agent 端到端评测](agent-harness.md)和[百炼 API 实测结果](results/agent-api-evaluation-2026-12-01.md)。
 
 商品与授权手册的获取、万级合成会话设计、中文裁判校准和退款端到端验收见[数据与 Agent 评测方案](data-and-agent-evaluation-plan.md)。
 
