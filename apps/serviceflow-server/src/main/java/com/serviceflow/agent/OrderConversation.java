@@ -34,8 +34,9 @@ final class OrderConversation {
     private static final Pattern EXACT_LOOKUP =
             Pattern.compile("^(?:查询|查看|查)?(?:订单)?[:：\\s]*SF\\d{12,}[\\s。]*$", Pattern.CASE_INSENSITIVE);
     private static final Pattern LAST_REFUND_PROGRESS =
-            Pattern.compile("(?:(?:请问|问一下|查一下)[，,]?)?刚(?:才|刚)?(?:查(?:过|到)?的)?[这那](?:一)?(?:笔|单)(?:订单)?(?:的)?"
-                    + "退款(?:现在)?(?:到哪(?:一)?步了?|到哪了|进度(?:如何|怎么样)?)[了呢吗]?[。！？?!]*");
+            Pattern.compile("(?:(?:请问|问一下|(?:麻烦|请|帮我)?(?:查|看)(?:一下|下))[，,]?)?"
+                    + "(?:刚(?:才|刚)?(?:查(?:过|到)?的)?)?[这那](?:一)?(?:笔|单)(?:订单)?(?:的)?"
+                    + "退款(?:现在)?(?:到哪(?:一)?步|到哪|(?:什么|啥)?状态|进度(?:如何|怎么样)?)[了呢吗]?[。！？?!]*");
     private static final java.util.Set<String> CURRENT_LOOKUPS = java.util.Set.of(
             "查询订单状态", "订单状态", "查物流", "查询物流", "它的物流呢", "退款进度", "查询退款进度", "它的退款进度呢", "退货进度", "查询退货进度", "工单进度", "查询退款工单",
             "退款工单结果");
@@ -293,7 +294,7 @@ final class OrderConversation {
             events.accept("order_selection_required", pending);
             return answer("还不能确定您指的是哪一笔，请点击订单卡片或回复对应序号。");
         }
-        return answer("请告诉我商品名称或下单日期，也可以从“我的订单”选择一笔后咨询。");
+        return answer("请告诉我订单号、商品名称或下单日期，也可以从“我的订单”选择一笔后咨询。");
     }
 
     private CustomerWorkflow.Result showMany(

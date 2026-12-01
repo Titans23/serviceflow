@@ -124,13 +124,14 @@ class OrderConversationTest {
         verify(orders, never()).cancel(anyString(), anyLong(), anyString());
     }
 
-    @Test
-    void orderSwitchBindsFollowupProgressAndCancellationToTheLastOwnedOrder() {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"请把刚刚查过的这笔订单取消掉。", "刚查的那笔订单，给我取消掉。", "刚才那单，请帮我取消一下"})
+    void orderSwitchBindsFollowupProgressAndCancellationToTheLastOwnedOrder(String request) {
         run(state("查询订单 " + FIRST));
         run(state("查询订单 " + SECOND));
         assertThat(run(state("请问刚才那单的退款现在到哪一步了？")).answer()).contains(SECOND);
         verifyNoInteractions(actions);
-        assertThat(run(state("请把刚刚查过的这笔订单取消掉。")).answer()).contains("二次确认");
+        assertThat(run(state(request)).answer()).contains("二次确认");
         var action = org.mockito.ArgumentCaptor.forClass(ChatActionModels.Pending.class);
         verify(actions).prepare(action.capture(), any());
         assertThat(action.getValue().orderNo()).isEqualTo(SECOND);
@@ -148,6 +149,13 @@ class OrderConversationTest {
         run(stalePage);
         pending.set(new OrderCandidates("current-list", List.of(summary(FIRST), summary(SECOND)), false, false));
         run(state(request));
+        verifyNoInteractions(orders, actions, ai);
+    }
+
+    @Test
+    void aRefundStatusQuestionWithoutAnOrderAsksForItsNumberBeforePlanning() {
+        assertThat(run(state("麻烦看一下那笔退款现在啥状态了？")).answer()).contains("订单号");
+        assertThat(run(state("帮我查下这单的退款状态")).answer()).contains("订单号");
         verifyNoInteractions(orders, actions, ai);
     }
 
@@ -205,6 +213,8 @@ class OrderConversationTest {
                 "如果取消会怎么样",
                 "请问能把刚查的那笔取消一下吗",
                 "别把刚才那单取消掉",
+                "刚查的那笔订单，别给我取消",
+                "刚查的那笔订单，能帮我取消吗",
                 "上次我让你把刚查的那笔取消掉",
                 "把这笔订单的取消提醒关掉",
                 "只查退款状态",

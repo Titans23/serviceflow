@@ -86,16 +86,20 @@ def intent_drift(case, text):
 
 
 def generate_batch(model, case, count, seed, previous_reply=None):
+    prompt = PROMPT
     inputs = {
         "style": case["style"], "count": count, "previousCustomerTurns": case["turns"][:-1],
         "utteranceToRewrite": case["turns"][-1],
     }
     if previous_reply is not None:
         inputs["visiblePreviousReply"] = previous_reply
+        inputs["requiredPlaceholders"] = [m.group() for m in SLOT.finditer(case["turns"][-1])]
+        prompt += ("\n本轮可出现的占位符和次数以 requiredPlaceholders 为准。列表为空时保留原句的指代，"
+                   "不要从前情复制订单号或占位符。")
     try:
         exact_schema = SCHEMA | {"properties": {"utterances": SCHEMA["properties"]["utterances"] |
                                                  {"minItems": count, "maxItems": count}}}
-        result = model.complete(PROMPT, inputs, exact_schema, seed=seed, max_tokens=count * 66 + 48, temperature=0.85)
+        result = model.complete(prompt, inputs, exact_schema, seed=seed, max_tokens=count * 66 + 48, temperature=0.85)
     except (OSError, ValueError) as error:
         result = {"error": type(error).__name__}
     returned = result.pop("value", {})

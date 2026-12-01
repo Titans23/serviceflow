@@ -15,7 +15,7 @@ from agent_cases import PACKAGES, describe, expanded_cases, fixture, load_cases,
 from agent_judge_controls import controls
 from agent_model import GENERATOR, ProviderModel, append_jsonl, digest, read_jsonl
 from eval_v2 import ROOT, read_json
-from generate_agent_dialogues import intent_drift, rescreen, screen
+from generate_agent_dialogues import generate_batch, intent_drift, rescreen, screen
 from review_agent_dialogues import sample
 from import_retail import import_package
 from judge_agent_eval import DIMENSIONS, blind_review, calibration_summary, grade, live_summary, passed, validated, weighted_kappa
@@ -139,6 +139,14 @@ class AgentHarnessTest(unittest.TestCase):
             rescreen(data, root / "from-prior", [case], prior_review=(older, review))
             kept = {r["id"]: r["review"] for r in read_jsonl(root / "from-prior/dialogues.jsonl")}
             self.assertEqual(kept, {"v0": "program-screened-v2", "v2": "program-screened-v2"})
+
+    def test_simulated_followup_cannot_copy_order_number_from_previous_reply(self):
+        case = next(c for c in expanded_cases(load_cases(), 1) if c["id"] == "switch-own-order")
+        model = Mock()
+        model.complete.return_value = {"value": {"utterances": ["请取消订单 {{secondOrderNo}}"]}}
+        batch = generate_batch(model, case, 1, 1, "刚查到订单 {{secondOrderNo}}。")
+        self.assertEqual(model.complete.call_args.args[1]["requiredPlaceholders"], [])
+        self.assertEqual(batch["variants"][0]["screenReason"], "placeholder_changed")
 
     def test_invalid_citations_never_become_passes(self):
         result = {key: {"score": 2, "evidenceIds": ["basis"], "reason": "证据支持"} for key in DIMENSIONS}

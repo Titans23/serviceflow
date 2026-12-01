@@ -9,7 +9,8 @@ public final class OrderCancellationIntent {
     private static final String TARGET = "(?:" + NUMBERED_ORDER + "|" + LAST_VIEWED_ORDER + ")";
     private static final Pattern DIRECT_REQUEST = Pattern.compile(
             "(?:请(?:你|帮我)?|麻烦(?:你)?(?:帮我)?|帮我|我想|我要|那就)?"
-                    + "(?:把" + TARGET + "取消(?:一下|掉)?|取消(?:一下)?" + TARGET + ")"
+                    + "(?:把" + TARGET + "取消(?:一下|掉)?|取消(?:一下)?" + TARGET + "|" + TARGET
+                    + "[，,](?:给我|帮我|请(?:帮我)?|麻烦(?:你)?(?:帮我)?)取消(?:一下|掉)?)"
                     + "(?:吧)?(?:[，,]?(?:谢谢(?:你)?|麻烦了))?[。！!]*",
             Pattern.CASE_INSENSITIVE);
 
@@ -31,9 +32,9 @@ public final class OrderCancellationIntent {
     public static boolean requested(String message) {
         if (readOnly(message)) return false;
         String text = message.replaceAll("\\s+", "").replaceFirst("[。！!]+$", "");
+        if (directOrderRequest(text)) return true;
         if (text.matches("^(?:我|你|客服)?(?:之前|上次|刚才).+")) return false;
-        return directOrderRequest(text)
-                || text.matches("^(?:请|麻烦|麻烦你|麻烦帮我|帮我|请帮我|我想|我要|我希望|现在|给我|那就)?" + "取消(?!了|过|的|后|记录|流程|政策|规则|完成|原因).*")
+        return text.matches("^(?:请|麻烦|麻烦你|麻烦帮我|帮我|请帮我|我想|我要|我希望|现在|给我|那就)?" + "取消(?!了|过|的|后|记录|流程|政策|规则|完成|原因).*")
                 || text.matches("(?i).*(?:帮我取消|请取消|不要了|不想要了)(?:订单)?(?:SF\\d{12,})?$")
                 || text.matches("(?i)^(?:订单)?SF\\d{12,}取消$");
     }
